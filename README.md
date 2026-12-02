@@ -45,6 +45,34 @@ scans the project. If you run the game from the command line on a fresh checkout
 Godot_v4.7.2-stable_win64_console.exe --headless --path game --import
 ```
 
+## Windows app (.exe)
+
+A stand-alone desktop build, no Godot editor needed. An exported Godot app is a
+prebuilt Godot runtime (the "export template") with the project's data (the
+`.pck`) packed inside, plus our solver DLL next to it.
+
+One-time setup: Godot 4.7.2 export templates for Windows. Either Editor ->
+Manage Export Templates -> Download, or copy `windows_release_x86_64.exe` and
+`windows_debug_x86_64.exe` (and their `_console` twins) from the template
+package (`Godot_v4.7.2-stable_export_templates.tpz`, a zip, ~1.3 GB, on Godot's
+GitHub release page) into `%APPDATA%\Godot\export_templates\4.7.2.stable\`.
+
+Build and export (from the repo root):
+
+```
+scons target=template_release      # the release DLL the exported app loads
+mkdir export\windows
+C:\godot\Godot_v4.7.2-stable_win64_console.exe --headless --path game --export-release "Windows Desktop" ../export/windows/skin-sim.exe
+copy THIRD_PARTY_LICENSES export\windows\THIRD_PARTY_LICENSES.txt
+```
+
+`export/windows/` then holds `skin-sim.exe` and
+`libskinsim.windows.template_release.x86_64.dll`; ship the folder (zip it), the
+two must stay side by side. Command-line options go after `--`, as in the
+editor: `skin-sim.exe -- --scenario 1`. Quick check that the solver loads:
+`skin-sim.exe --headless --log-file probe.log -- --probe-scenario 1` writes a
+`PROBE ... score` line to `probe.log`.
+
 ## Web version
 
 The same app runs in a browser. Godot's engine and our C++ plugin are both
