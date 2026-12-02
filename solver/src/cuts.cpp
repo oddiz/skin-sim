@@ -96,11 +96,12 @@ public:
         for (size_t i = 1; i < stroke.size(); ++i) {
             const bool last = i + 1 == stroke.size();
             int cur;
-            if (last && (stroke.back() - g_.points[first]).norm() < o_.endpoint_snap &&
+            if (last && o_.snap_end && (stroke.back() - g_.points[first]).norm() < o_.endpoint_snap &&
                 length(stroke) > 3.0 * o_.endpoint_snap) {
                 cur = first;  // the stroke ends where it began: close the loop
             } else {
-                cur = insert_point(stroke[i], last ? o_.endpoint_snap : o_.snap, /*old_only=*/last);
+                const double r = last && o_.snap_end ? o_.endpoint_snap : o_.snap;
+                cur = insert_point(stroke[i], r, /*old_only=*/last);
             }
             add_segment(prev, cur);
             prev = cur;

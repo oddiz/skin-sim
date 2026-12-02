@@ -13,7 +13,8 @@ extends Node3D
 ##
 ## Operate tools:
 ##   GRAB    touches grab and pull the skin (forceps).
-##   CUT     a touch draws an incision (scalpel); it is made on release.
+##   CUT     a touch draws an incision (scalpel); the skin opens behind the
+##           blade as it moves (cut in short pieces, one undo step).
 ##   SUTURE  press where the needle goes in, drag, release where it comes out:
 ##           the thread is tied with the knot tightness set in the panel.
 ##           Tap a suture to select it; the tightness slider then re-ties it,
@@ -131,6 +132,9 @@ const FRAME_MARGIN := 1.3
 ## A new point is added to the scalpel path once the finger has moved this
 ## many pixels: enough to follow curves, few enough to keep the path short.
 const CUT_SAMPLE_PX := 4.0
+## Live incision: a piece is cut once the blade has gone this far past the
+## tip (mm, at least; see _cut_step_mm).
+const CUT_LIVE_MM := 1.0
 ## A suture gesture shorter than this is a tap: it selects a suture instead.
 const TAP_PX := 10.0
 ## A tap within this many pixels of a suture's thread selects it.
@@ -145,7 +149,15 @@ const ZOOM_OUT_MAX := 2.0
 
 var tool: Tool = Tool.GRAB
 var _cut_touch := -1                      # touch index drawing the incision, -1 = none
-var _cut_path := PackedVector2Array()     # screen positions of the stroke so far
+# The part of the stroke not cut yet, on the sheet's plane (world): stored
+# there, not in screen pixels, so it stays put if the view moves meanwhile.
+var _cut_path := PackedVector3Array()
+# Live incision: the skin opens behind the blade while the finger moves.
+# The stroke is cut in short pieces (each one a re-mesh, at most one per
+# frame); each piece starts at the tip of the previous one, followed where
+# the skin has since moved (tracked in rest coordinates, NAN = no tip).
+var _cut_tip_rest := Vector2(NAN, NAN)
+var _cut_pieces := 0                      # pieces cut in this stroke (one undo step)
 var _suture_touch := -1                   # touch index placing a suture, -1 = none
 var _suture_start := Vector2.ZERO
 var _selected_suture := -1                # id, -1 = none
@@ -211,9 +223,11 @@ var _fit_size := 100.0                    # camera.size that fits the skin
 const HOOK_HOLD_S := 0.6
 const HOOK_STILL_PX := 8.0                # finger "still" if it stays within this
 const HOOK_PICK_PX := 26.0                # how close a press must be to pick up a hook
+const HOOK_TAP_PX := 18.0                 # other tools: a tap this close lets a hook go
 var _grab_of := {}                        # touch index -> grab id
 var _grab_still := {}                     # grab id -> {"pos", "t"}: finger down, not hooked yet
 var _hooks := {}                          # grab id -> true: held without a finger
+var _hook_tap := {}                       # touch index -> {"hook", "start"}: pressed on a hook, other tool
 var _picked := {}                         # touch index -> {"start", "target"}: moving a hook
 var _next_grab_id := 1000
 ## Grab panel: every grab stays as a hook when released.
@@ -235,6 +249,7 @@ func _ready() -> void:
 	ui.tool_selected.connect(_set_tool)
 	ui.undo_requested.connect(_undo)
 	ui.fit_requested.connect(_frame_sheet)
+	ui.release_grabs_requested.connect(release_all_grabs)
 	ui.look_changed.connect(apply_look)
 	panel.release_grabs_requested.connect(release_all_grabs)
 	panel.hold_all_changed.connect(func(on: bool): hold_all = on)
@@ -491,10 +506,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		if event.index == _first_touch and event.position.distance_to(_first_start) > NAV_STILL_PX:
 			_first_moved = true
 		if event.index == _cut_touch:
-			if event.position.distance_to(_cut_path[_cut_path.size() - 1]) >= CUT_SAMPLE_PX:
-				_cut_path.append(event.position)
+			var last := camera.unproject_position(_cut_path[_cut_path.size() - 1])
+			if event.position.distance_to(last) >= CUT_SAMPLE_PX:
+				_cut_path.append(_screen_to_sheet_plane(event.position))
 			fx.cut_spark(_screen_to_sheet_plane(event.position))
-			overlay.cut_path = _cut_path
+			_show_cut_path()
 		elif event.index == _undermine_touch:
 			_paint_undermining(event.position)
 		elif event.index == _excise_touch:
@@ -648,10 +664,12 @@ func _touch_up(index: int, pos: Vector2) -> void:
 ## Stop what a finger started, without committing it (it became part of a
 ## two-finger gesture).
 func _cancel_action(index: int) -> void:
+	_hook_tap.erase(index)
 	if index == _cut_touch:
-		_cut_touch = -1
-		_cut_path = PackedVector2Array()
-		overlay.cut_path = _cut_path
+		# The pieces already cut were the start of a pinch: take them back.
+		if _cut_pieces > 0 and sheet.merge_last_cuts(_cut_pieces):
+			sheet.undo_cut()
+		_end_cut_stroke()
 	elif index == _suture_touch:
 		_suture_touch = -1
 		overlay.suture_line = PackedVector2Array()
@@ -746,10 +764,19 @@ func _apply_ui_scale() -> void:
 
 func _on_press(index: int, pos: Vector2) -> void:
 	var cutting := tool == Tool.CUT or (Input.is_key_pressed(KEY_SHIFT) and not is_planning())
+	# A press on a skin hook's ring in another tool: if it stays a tap, it
+	# lets the hook go (on release). The tool still starts as usual, so a
+	# drag from there cuts / sutures / paints normally.
+	if not is_planning() and (tool != Tool.GRAB or cutting):
+		var hook := _hook_at(pos, HOOK_TAP_PX)
+		if hook != -1:
+			_hook_tap[index] = {"hook": hook, "start": pos}
 	if cutting:
 		if _cut_touch == -1:
 			_cut_touch = index
-			_cut_path = PackedVector2Array([pos])
+			_cut_path = PackedVector3Array([_screen_to_sheet_plane(pos)])
+			_cut_tip_rest = Vector2(NAN, NAN)
+			_cut_pieces = 0
 	elif tool == Tool.SUTURE:
 		if _suture_touch == -1:
 			_suture_touch = index
@@ -791,8 +818,16 @@ func _on_press(index: int, pos: Vector2) -> void:
 
 
 func _on_release(index: int, pos: Vector2) -> void:
+	if _hook_tap.has(index):
+		var tap: Dictionary = _hook_tap[index]
+		_hook_tap.erase(index)
+		if pos.distance_to(tap.start) < TAP_PX:
+			_cancel_action(index)  # the tap was for the hook, not for the tool
+			_release_hook(tap.hook)
+			_status = "Skin hook removed."
+			return
 	if index == _cut_touch:
-		_cut_path.append(pos)
+		_cut_path.append(_screen_to_sheet_plane(pos))
 		_commit_cut()
 	elif index == _suture_touch:
 		_commit_suture(pos)
@@ -824,21 +859,69 @@ func _on_release(index: int, pos: Vector2) -> void:
 		_end_grab(index, false, pos)
 
 
-## Turn the finished stroke into an incision. The solver does the rest:
-## mapping it onto the (possibly deformed) skin, cleaning it, re-meshing.
+## The finger lifts: cut what is left of the stroke, and make the whole
+## stroke (all its live pieces) one undo step.
 func _commit_cut() -> void:
-	var world := PackedVector3Array()
-	for p in _cut_path:
-		world.append(_screen_to_sheet_plane(p))
-	var segments := sheet.cut(world)
-	if segments > 0:
+	_cut_live_piece(true)
+	if _cut_pieces > 0:
+		sheet.merge_last_cuts(_cut_pieces)
 		_history.append({"kind": "cut"})
-		_status = "Incision: %d segments, re-meshed in %.1f ms." % [segments, sheet.get_last_cut_ms()]
+		_status = "Incision made (re-meshed in %.1f ms per piece)." % sheet.get_last_cut_ms()
 	else:
 		_status = "Nothing cut (too short, or not on the skin)."
+	_end_cut_stroke()
+
+
+func _end_cut_stroke() -> void:
 	_cut_touch = -1
-	_cut_path = PackedVector2Array()
-	overlay.cut_path = _cut_path
+	_cut_path = PackedVector3Array()
+	_cut_tip_rest = Vector2(NAN, NAN)
+	_cut_pieces = 0
+	_show_cut_path()
+
+
+## The blade's trail still to be cut, in screen pixels for the overlay.
+func _show_cut_path() -> void:
+	var screen := PackedVector2Array()
+	for p in _cut_path:
+		screen.append(camera.unproject_position(p))
+	overlay.cut_path = screen
+
+
+## Shortest piece of a live incision, mm: just over the cutter's point
+## spacing (half an element); shorter ones it would ignore as a tap. In
+## practice every frame cuts what the blade covered since the last one.
+func _cut_step_mm() -> float:
+	return maxf(CUT_LIVE_MM, 0.6 * sheet.get_element_size())
+
+
+## Cut the part of the stroke drawn since the last piece. The solver maps it
+## onto the (possibly deformed) skin, cleans it and re-meshes; its start
+## snaps onto the previous piece's tip, so the pieces make one incision.
+## Mid-stroke (`final` false) only once the piece is long enough.
+func _cut_live_piece(final: bool) -> void:
+	if _cut_touch == -1 or _cut_path.size() < 2:
+		return
+	var world := _cut_path.duplicate()
+	# Start at the tip as it is now: the skin may have moved (the incision
+	# gapes) since the finger passed there.
+	if not is_nan(_cut_tip_rest.x):
+		var now: Dictionary = sheet.rest_point_now(_cut_tip_rest)
+		if not now.is_empty():
+			world[0] = now.world
+	var length := 0.0
+	for i in range(1, world.size()):
+		length += world[i - 1].distance_to(world[i])
+	if length < (_cut_step_mm() if not final else 0.5 * _cut_step_mm()):
+		return
+	# Where the new tip lies in the tissue: read before the re-mesh moves things.
+	var tip := sheet.to_rest(world[world.size() - 1])
+	# Mid-stroke the end must not "click" back onto the tip it started from;
+	# the stroke's real end does click onto an incision it ends on.
+	if sheet.cut(world, final) > 0:
+		_cut_pieces += 1
+	_cut_tip_rest = tip  # NAN if the blade is off the skin: the next piece starts afresh
+	_cut_path = PackedVector3Array([world[world.size() - 1]])
 
 
 func _commit_suture(end: Vector2) -> void:
@@ -1086,6 +1169,8 @@ func _release_hook(id: int) -> void:
 
 
 func release_all_grabs() -> void:
+	if not _hooks.is_empty():
+		_status = "Skin hooks released."
 	_hooks.clear()
 	_grab_still.clear()
 	_picked.clear()
@@ -1095,9 +1180,9 @@ func release_all_grabs() -> void:
 
 ## The skin hook whose holding point (where the finger left it) is under
 ## the screen point, or -1.
-func _hook_at(pos: Vector2) -> int:
+func _hook_at(pos: Vector2, radius := HOOK_PICK_PX) -> int:
 	var best := -1
-	var best_d := HOOK_PICK_PX
+	var best_d := radius
 	for g in sheet.get_grab_info():
 		if not _hooks.has(g.id):
 			continue
@@ -1130,6 +1215,7 @@ func _update_hooks() -> void:
 	overlay.hooks = _hooks
 	overlay.hook_progress = progress
 	panel.show_hooks(_hooks.size())
+	ui.show_hooks(_hooks.size())  # the top-bar button: any tool can let them go
 
 
 func _world_of_grab(id: int) -> Vector3:
@@ -1205,6 +1291,16 @@ func _screen_to_sheet_plane(screen_pos: Vector2) -> Vector3:
 
 func _process(delta: float) -> void:
 	Prof.begin("main")
+	if _cut_touch != -1:
+		Prof.begin("live cut")
+		_cut_live_piece(false)  # at most one re-mesh per frame
+		# The drawn tail starts at the incision's tip, wherever the skin took it.
+		if not is_nan(_cut_tip_rest.x) and _cut_path.size() > 0:
+			var now: Dictionary = sheet.rest_point_now(_cut_tip_rest)
+			if not now.is_empty():
+				_cut_path[0] = now.world
+		_show_cut_path()
+		Prof.end("live cut")
 	Prof.begin("bleed+hooks")
 	_update_bleeding(delta)
 	_update_hooks()
@@ -1292,7 +1388,7 @@ func _hint(selected: Dictionary, lesions: Array) -> String:
 				return "Skin hooks hold the skin (also while you suture). Drag a hook to move it, tap it to let go."
 			return "Drag the skin with the forceps. Hold still for a moment to leave a skin hook."
 		Tool.CUT:
-			return "Draw an incision across the skin. Lift to cut."
+			return "Draw an incision: the skin opens behind the blade as you go."
 		Tool.SUTURE:
 			if not selected.is_empty():
 				return "Suture #%d selected: − / + to re-tie it, scissors to cut it. Tap elsewhere to deselect." % selected.id
@@ -1543,6 +1639,31 @@ func _demo_hook() -> void:
 		await get_tree().process_frame
 		await get_tree().process_frame
 		print("after tap: %d grabs, %d hooks" % [sheet.get_grab_info().size(), _hooks.size()])
+	if OS.get_cmdline_user_args().has("--tap-hook-suture"):  # the same in another tool
+		await get_tree().process_frame
+		var sutures := sheet.get_suture_count()
+		_touch(0, Vector2(12, -6), true)
+		_touch(0, Vector2(12, -6), false)
+		await get_tree().process_frame
+		await get_tree().process_frame
+		print("after tap (Suture tool): %d grabs, %d hooks, sutures %d -> %d" % [
+			sheet.get_grab_info().size(), _hooks.size(), sutures, sheet.get_suture_count()])
+	if OS.get_cmdline_user_args().has("--release-button"):  # a mouse click on the top bar
+		await get_tree().process_frame
+		await get_tree().process_frame
+		var b: Button = ui._hooks_button
+		var at := b.get_global_rect().get_center()
+		print("release button: visible %s at %s" % [b.is_visible_in_tree(), at])
+		for pressed in [true, false]:
+			var click := InputEventMouseButton.new()
+			click.button_index = MOUSE_BUTTON_LEFT
+			click.pressed = pressed
+			click.position = at
+			click.global_position = at
+			Input.parse_input_event(click)
+			await get_tree().process_frame
+		await get_tree().process_frame
+		print("after button: %d grabs, %d hooks" % [sheet.get_grab_info().size(), _hooks.size()])
 
 
 ## Draw a vertical incision through the centre with the scalpel, then grab
@@ -1551,10 +1672,14 @@ func _demo_cut() -> void:
 	await get_tree().process_frame
 	_set_tool(Tool.CUT)
 	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):
+	for k in range(1, 31):  # 1 mm per frame: the incision opens as it goes
 		_drag(0, Vector2(0, -15 + k))
+		await get_tree().process_frame
+	var pieces := _cut_pieces
 	_touch(0, Vector2(0, 15), false)
-	await get_tree().process_frame
+	await get_tree().process_frame  # the release is handled
+	print("demo-cut: %d live pieces, %d undo step(s), %.1f ms per re-mesh" % [
+		pieces, sheet.get_cut_count(), sheet.get_last_cut_ms()])
 	_set_tool(Tool.GRAB)
 	_touch(0, Vector2(3, 0), true)
 	_drag(0, Vector2(11, 0))

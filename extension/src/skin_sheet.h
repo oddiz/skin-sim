@@ -189,8 +189,10 @@ public:
     // --- Incisions ---
     // Cut along a path drawn on the skin (world-space points, on the skin as
     // it looks now). Returns the number of cut segments made; 0 = nothing cut.
-    int cut(const PackedVector3Array& p_world_path);
+    int cut(const PackedVector3Array& p_world_path, bool p_snap_end = true);
     bool undo_cut();
+    // A live incision (made in pieces while dragging) becomes one undo step.
+    bool merge_last_cuts(int p_count) { return sheet_ && sheet_->merge_last_cuts(p_count); }
     void clear_cuts();
     int get_cut_count() const { return sheet_ ? sheet_->cut_count() : 0; }
 

@@ -48,6 +48,10 @@ struct CutOptions {
     // larger `endpoint_snap`: starting a cut on another one should "click" on.
     double snap = 0.6;
     double endpoint_snap = 2.0;
+    // false: the stroke's last point snaps like an interior one (`snap`). A
+    // live incision is cut in short pieces while the finger moves; with the
+    // large end snap a short piece would snap back onto its own start.
+    bool snap_end = true;
     // Cuts are clipped to this box (the sheet minus a margin), mm.
     Eigen::AlignedBox2d bounds{Eigen::Vector2d(-1e300, -1e300), Eigen::Vector2d(1e300, 1e300)};
 };

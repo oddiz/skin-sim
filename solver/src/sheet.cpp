@@ -60,9 +60,10 @@ std::vector<Polyline> Sheet::current_to_rest(const Polyline& path) const {
     return pieces;
 }
 
-int Sheet::cut(const Polyline& path) {
+int Sheet::cut(const Polyline& path, bool snap_end) {
     CutGraph g = cuts_;
-    const CutOptions options = geometry_.cut_options();
+    CutOptions options = geometry_.cut_options();
+    options.snap_end = snap_end;
     int added = 0;
     for (const Polyline& piece : current_to_rest(path))
         if (piece.size() >= 2) added += add_cut(g, piece, options);
@@ -79,6 +80,14 @@ int Sheet::cut_rest(const Polyline& path) {
     history_.push_back(cuts_);
     remesh(std::move(g));
     return added;
+}
+
+bool Sheet::merge_last_cuts(int n) {
+    if (n < 1 || n > static_cast<int>(history_.size())) return false;
+    // history_ holds the graph *before* each cut: keep the oldest of the
+    // last n (before the stroke began) and drop the in-between states.
+    history_.erase(history_.end() - (n - 1), history_.end());
+    return true;
 }
 
 bool Sheet::undo_cut() {

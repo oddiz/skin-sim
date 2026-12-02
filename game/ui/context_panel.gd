@@ -239,7 +239,7 @@ func _build_grab(page: VBoxContainer) -> void:
 	_row(page, {"prop": "grab_stiffness", "label": "Grip firmness", "min": 0.1, "max": 100.0, "step": 0.1,
 		"exp": true, "fmt": "%.1f N/mm", "tip": "How tightly the skin follows the finger, until the strongest pull is reached."})
 	page.add_child(Style.label("SKIN HOOKS", "SectionTitle"))
-	page.add_child(Style.label("To hold the skin where it is, keep your finger still for a moment while grabbing: the ring fills and a hook is set. It stays when you let go, also while you suture. Drag a hook to move it; tap it to let go.",
+	page.add_child(Style.label("To hold the skin where it is, keep your finger still for a moment while grabbing: the ring fills and a hook is set. It stays when you let go, also while you suture. Drag a hook to move it; tap it to let go (in any tool). \"Release\" in the top bar lets them all go, in any tool.",
 		"Caption", true))
 	var hold := HBoxContainer.new()
 	var hl := Style.label("Every grab holds")

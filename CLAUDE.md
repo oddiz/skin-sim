@@ -140,7 +140,11 @@ concepts. Define abbreviations on first use. Teach the reasoning, not just the c
   Skin hooks (main.gd): each grab has its own id (_next_grab_id, touch -> id in _grab_of), so
   it can outlive the touch; hold still HOOK_HOLD_S -> hook; tap a hook to release. Suture
   labels go past the thread's right end (overlay _beyond_end), buttons past the left end.
-  --demo-hook [--tap-hook].
+  --demo-hook [--tap-hook]. While hooks hold, the top bar shows "Release hooks" (any tool;
+  AppShell.show_hooks / release_grabs_requested).
+  Live incisions: the Cut stroke is cut in ~3 mm pieces as the finger moves (main._cut_live_piece,
+  at most one re-mesh per frame from _process), each starting at the previous tip (tracked in rest
+  coords); Sheet::merge_last_cuts makes the stroke one undo step. Stroke stored in world coords.
   Per-frame cost: SkinSheet caches legend / tension lines / lesion & flap info until
   render_version_ changes (++ in update_render_mesh and lesion edits); main.gd skips panel
   updates at rest; the overlay caches the probe. Measure with --bench (Prof sections).

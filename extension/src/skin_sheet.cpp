@@ -241,8 +241,9 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("release_grab", "id"), &SkinSheet::release_grab);
     ClassDB::bind_method(D_METHOD("release_all_grabs"), &SkinSheet::release_all_grabs);
     ClassDB::bind_method(D_METHOD("reset_simulation"), &SkinSheet::reset_simulation);
-    ClassDB::bind_method(D_METHOD("cut", "world_path"), &SkinSheet::cut);
+    ClassDB::bind_method(D_METHOD("cut", "world_path", "snap_end"), &SkinSheet::cut, DEFVAL(true));
     ClassDB::bind_method(D_METHOD("undo_cut"), &SkinSheet::undo_cut);
+    ClassDB::bind_method(D_METHOD("merge_last_cuts", "count"), &SkinSheet::merge_last_cuts);
     ClassDB::bind_method(D_METHOD("clear_cuts"), &SkinSheet::clear_cuts);
     ClassDB::bind_method(D_METHOD("get_cut_count"), &SkinSheet::get_cut_count);
     ClassDB::bind_method(D_METHOD("get_last_cut_ms"), &SkinSheet::get_last_cut_ms);
@@ -1210,13 +1211,13 @@ void SkinSheet::reset_simulation() {
     update_render_mesh();
 }
 
-int SkinSheet::cut(const PackedVector3Array& p_world_path) {
+int SkinSheet::cut(const PackedVector3Array& p_world_path, bool p_snap_end) {
     if (!sheet_) return 0;
     skinsim::Polyline path;
     path.reserve(p_world_path.size());
     for (int64_t i = 0; i < p_world_path.size(); ++i) path.push_back(world_to_sheet(p_world_path[i]));
     const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
-    const int added = sheet_->cut(path);
+    const int added = sheet_->cut(path, p_snap_end);
     if (added > 0) {
         last_cut_ms_ = static_cast<double>(Time::get_singleton()->get_ticks_usec() - t0) / 1000.0;
         topology_changed();

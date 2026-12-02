@@ -161,9 +161,9 @@ skin again.
 |---|---|
 | ↺ (top bar), twice; or Ctrl+R | **Start over**: fresh skin, everything cleared (incisions, flaps, sutures, undermining, lesions, markings, hooks). Tissue settings and view stay. The first tap says what it will do; tap again within 3 s |
 | Drag (Grab tool, G) | Grab and pull the skin with forceps; let go and it springs back |
-| Drag, then hold still ~0.6 s | Set a **skin hook**: a ring fills, and the grab stays when you let go (also while you suture or cut). Drag a hook to move it, tap it to let go. Grab panel: "Every grab holds", "Release all" |
+| Drag, then hold still ~0.6 s | Set a **skin hook**: a ring fills, and the grab stays when you let go (also while you suture or cut). Drag a hook to move it (Grab tool); tap it to let go (any tool). Grab panel: "Every grab holds", "Release all"; in any tool, "Release hooks" in the top bar lets them all go |
 | Two fingers / wheel / right drag | Pan and zoom the view; Home fits the skin again |
-| Drag (Cut tool, C), or Shift + drag | Draw an incision; it is made when you release |
+| Drag (Cut tool, C), or Shift + drag | Draw an incision: the skin opens behind the blade as you draw (cut in ~3 mm pieces, one re-mesh per frame; the whole stroke is one undo step) |
 | Drag (Suture tool, S) | Press at the needle entry, release at the exit: a suture tied with the panel's knot tightness |
 | Tap a suture (Suture tool) | Select it; the knot tightness slider and thread picker then apply to it |
 | - / + (or the buttons next to it) | Loosen / tighten the selected suture by 5% |

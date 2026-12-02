@@ -35,6 +35,8 @@ signal reset_requested
 ## Back to the original skin: no incisions, sutures, lesions, markings or hooks.
 signal start_over_requested
 signal fit_requested
+## Let go of every forceps grab and skin hook (any tool: top bar, menu).
+signal release_grabs_requested
 signal look_changed(index: int)
 signal effects_changed(on: bool)
 signal skin_type_changed(index: int)
@@ -84,6 +86,8 @@ var drawer: TissueDrawer
 ## Teaching cases: picker, brief and report card (main.gd connects to it).
 var scenario_card: ScenarioCard
 var _cases_button: Button
+var _hooks_button: Button             # "Release hooks": shown while hooks hold the skin
+var _hooks_shown := -1
 ## Phone layout in use.
 var narrow := false
 ## View option (drawn by the overlay): tension direction strokes.
@@ -355,6 +359,12 @@ func _build_top_bar() -> void:
 	_status_dot.tooltip_text = "Settling: the skin is still moving towards equilibrium. At rest: it is in equilibrium."
 	_status_dot.mouse_filter = Control.MOUSE_FILTER_PASS
 	_top.add_child(_status_dot)
+	# Skin hooks hold the skin while you cut or suture with other tools, so
+	# letting them go must not need the Grab tool: this shows while any do.
+	_hooks_button = Style.icon_button("close", "", "Let go of all skin hooks", "")
+	_hooks_button.visible = false
+	_hooks_button.pressed.connect(func(): release_grabs_requested.emit())
+	_top.add_child(_hooks_button)
 	_cases_button = Style.icon_button("scenarios", "Cases", "Teaching cases (scenarios)", "")
 	_cases_button.pressed.connect(func(): scenario_card.toggle())
 	_top.add_child(_cases_button)
@@ -411,7 +421,7 @@ func _on_menu(id: int) -> void:
 		0:
 			reset_requested.emit()
 		1:
-			sheet.release_all_grabs()
+			release_grabs_requested.emit()
 		2:
 			clear("cuts")
 		3:
@@ -614,6 +624,22 @@ func show_look(i: int) -> void:
 		_look_buttons[k].set_pressed_no_signal(k == i)
 	_look_caption.text = Look.BLURBS[i]
 	_skin_row.visible = i == 2  # only the Realistic look has skin types
+
+
+var _hooks_count := 0
+
+
+## How many skin hooks hold the skin: the top-bar button shows while any do.
+func show_hooks(n: int) -> void:
+	_hooks_count = n
+	if n == _hooks_shown or _hooks_button == null:
+		return
+	_hooks_shown = n
+	_hooks_button.visible = n > 0
+	if narrow:
+		_hooks_button.text = str(n)
+	else:
+		_hooks_button.text = "Release hook" if n == 1 else "Release %d hooks" % n
 
 
 func refresh() -> void:
@@ -929,6 +955,8 @@ func _switch_layout() -> void:
 	_titles.visible = not narrow
 	_tissue_button.text = "" if narrow else "Tissue"
 	_cases_button.text = "" if narrow else "Cases"
+	_hooks_shown = -1  # the label is shorter on a phone
+	show_hooks(_hooks_count)
 	context.handle.visible = narrow
 	_sheet_state = 0
 	_sheet_height = SHEET_PEEK

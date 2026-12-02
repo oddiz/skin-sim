@@ -49,9 +49,16 @@ public:
     // positions, mm). Parts of the path not over skin (e.g. across an open
     // wound) are skipped. Returns the number of cut segments added; 0 means
     // nothing was cut and nothing changed.
-    int cut(const Polyline& path);
+    // snap_end false: the end does not "click" onto nearby cuts (a live
+    // incision's mid-stroke pieces; see CutOptions::snap_end).
+    int cut(const Polyline& path, bool snap_end = true);
     // Same, with the path given in rest coordinates (tests, saved scenarios).
     int cut_rest(const Polyline& path);
+    // Merge the last `n` cuts into one undo step (a live incision is made in
+    // pieces while the finger moves; undo should take the whole stroke back).
+    // Keeps the cut graph from before the first of them. Returns false if
+    // there are fewer than n.
+    bool merge_last_cuts(int n);
 
     bool undo_cut();   // remove the most recent stroke; false if none
     void clear_cuts(); // remove all incisions ("heal" the skin)

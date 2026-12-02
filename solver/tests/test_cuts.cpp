@@ -210,6 +210,61 @@ TEST_CASE("undo and clear restore earlier meshes") {
     CHECK_FALSE(s.undo_cut());
 }
 
+TEST_CASE("a live incision made in pieces is one continuous cut and one undo step") {
+    Sheet s(kGeometry);
+    const int n0 = s.mesh().vertex_count();
+    REQUIRE(s.cut_rest({V(-10, 0), V(-3, 0)}) > 0);  // finger moving: piece by piece,
+    s.simulation().step(3);                            // each starting at the last tip
+    REQUIRE(s.cut({V(-3, 0), V(4, 1)}) > 0);  // (no load: current = rest positions)
+    s.simulation().step(3);
+    REQUIRE(s.cut_rest({V(4, 1), V(11, 0)}) > 0);
+    CHECK(s.cut_count() == 3);
+
+    // Every graph point has degree 2 except the two ends: the pieces joined.
+    std::vector<int> degree(s.cuts().points.size(), 0);
+    for (const Edge& e : s.cuts().segments) {
+        ++degree[e[0]];
+        ++degree[e[1]];
+    }
+    int ends = 0;
+    for (int d : degree) {
+        CHECK(d <= 2);
+        if (d == 1) ++ends;
+    }
+    CHECK(ends == 2);
+
+    CHECK_FALSE(s.merge_last_cuts(4));
+    REQUIRE(s.merge_last_cuts(3));
+    CHECK(s.cut_count() == 1);
+    REQUIRE(s.undo_cut());
+    CHECK(s.mesh().vertex_count() == n0);
+    CHECK(s.cut_count() == 0);
+}
+
+TEST_CASE("short live pieces (end snap off) join into one incision") {
+    Sheet s(kGeometry);  // element 2.5 mm: cut spacing 1.25, end snap 2 mm
+    int pieces = 0;
+    for (double x = -10.0; x < 10.0; x += 1.5) {  // 1.5 mm pieces, shorter than the end snap
+        const bool last = x + 1.5 >= 10.0;
+        if (s.cut({V(x, 0), V(x + 1.5, 0)}, /*snap_end=*/last) > 0) ++pieces;
+    }
+    CHECK(pieces >= 12);
+    std::vector<int> degree(s.cuts().points.size(), 0);
+    for (const Edge& e : s.cuts().segments) {
+        ++degree[e[0]];
+        ++degree[e[1]];
+    }
+    int ends = 0;
+    for (int d : degree) {
+        CHECK(d <= 2);
+        if (d == 1) ++ends;
+    }
+    CHECK(ends == 2);
+    double length = 0.0;
+    for (const Edge& e : s.cuts().segments) length += (s.cuts().points[e[1]] - s.cuts().points[e[0]]).norm();
+    CHECK(length == doctest::Approx(19.5).epsilon(0.05));
+}
+
 TEST_CASE("random strokes always give a valid mesh and a solvable simulation") {
     std::mt19937 rng(7);
     std::uniform_real_distribution<double> px(-58.0, 58.0), py(-36.0, 36.0), step(-15.0, 15.0);
