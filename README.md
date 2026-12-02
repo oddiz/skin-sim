@@ -57,7 +57,9 @@ Manage Export Templates -> Download, or copy `windows_release_x86_64.exe` and
 package (`Godot_v4.7.2-stable_export_templates.tpz`, a zip, ~1.3 GB, on Godot's
 GitHub release page) into `%APPDATA%\Godot\export_templates\4.7.2.stable\`.
 
-Build and export (from the repo root):
+Every push to `main` also builds it on GitHub (`.github/workflows/build-windows.yml`):
+Actions -> "Build Windows version" -> the latest run -> Artifacts -> `skin-sim-windows`
+(a zip; kept 30 days). Or build and export locally (from the repo root):
 
 ```
 scons target=template_release      # the release DLL the exported app loads
