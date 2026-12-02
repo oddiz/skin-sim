@@ -57,6 +57,12 @@ Manage Export Templates -> Download, or copy `windows_release_x86_64.exe` and
 package (`Godot_v4.7.2-stable_export_templates.tpz`, a zip, ~1.3 GB, on Godot's
 GitHub release page) into `%APPDATA%\Godot\export_templates\4.7.2.stable\`.
 
+**One click:** double-click `build.bat` in the repo root. It builds the Windows
+app (`export\windows\` and `export\skin-sim-windows.zip`) and the web page
+(`export\web\`), about a minute. `build.bat windows` or `build.bat web` builds
+just one. The steps are in `build.ps1`; Godot and Emscripten are expected at
+`C:\godot` and `C:\emsdk` (or set the GODOT / EMSDK_DIR environment variables).
+
 Every push to `main` also builds it on GitHub (`.github/workflows/build-windows.yml`):
 Actions -> "Build Windows version" -> the latest run -> Artifacts -> `skin-sim-windows`
 (a zip; kept 30 days). Or build and export locally (from the repo root):
