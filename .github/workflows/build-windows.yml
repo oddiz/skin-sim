@@ -59,17 +59,17 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/godot
-          key: godot-${{ env.GODOT_VERSION }}-windows-${{ runner.os }}
+          key: godot-${{ env.GODOT_VERSION }}-windows-v2-${{ runner.os }}
 
       - name: Install Godot and the Windows export templates
         run: |
-          if [ ! -f ~/godot/godot.exe ]; then
+          if [ ! -f ~/godot/"Godot_v${GODOT_VERSION}-stable_win64_console.exe" ]; then
             mkdir -p ~/godot && cd ~/godot
             base="https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable"
             curl -fsSL -o godot.zip "$base/Godot_v${GODOT_VERSION}-stable_win64.exe.zip"
             7z x -y godot.zip > /dev/null && rm godot.zip
-            mv "Godot_v${GODOT_VERSION}-stable_win64_console.exe" godot.exe
-            rm -f Godot_v*.exe
+            # Keep both files under their own names: the _console one is a
+            # small wrapper that starts the main exe, found by its file name.
             # The template package (a zip) holds every platform; keep only
             # the Windows release templates the preset exports with.
             curl -fsSL -o templates.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
@@ -84,7 +84,7 @@ jobs:
       - name: Export the Windows app
         run: |
           mkdir -p export/windows
-          ~/godot/godot.exe --headless --path game --export-release "Windows Desktop" ../export/windows/skin-sim.exe
+          ~/godot/"Godot_v${GODOT_VERSION}-stable_win64_console.exe" --headless --path game --export-release "Windows Desktop" ../export/windows/skin-sim.exe
           test -f export/windows/skin-sim.exe
           test -f export/windows/libskinsim.windows.template_release.x86_64.dll
           # Licence notices that must ship with the app.
