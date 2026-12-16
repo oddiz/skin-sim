@@ -1,0 +1,50 @@
+{
+  "format_version": 1,
+  "title": "Upper lip V-Y island",
+  "site": "Face (cheek)",
+  "sheet": {
+    "width": 90,
+    "height": 70,
+    "element_mm": 2.5
+  },
+  "params": {
+    "pin_boundary": false
+  },
+  "lesion": {
+    "kind": 0,
+    "diameter": 8,
+    "at": [
+      0,
+      0
+    ]
+  },
+  "margin_mm": 3,
+  "brief": "An 8 mm BCC on the upper lip, lateral to the philtrum. With a 3 mm margin the defect is 14 mm across. Close it with skin advanced from the cheek side, keeping the scar lines in the RSTL.",
+  "goals": [
+    "Design a V-Y island advancement flap: a triangle about twice as long as the defect, its apex along the skin tension lines.",
+    "Advance the island into the defect, close the V behind it as a Y. Do not undermine under the island."
+  ],
+  "approach": {
+    "text": "A V-Y island advancement flap: a triangle as wide as the defect and about twice as long, cut free all round but left attached underneath on its subcutaneous pedicle, slides into the defect; the V left behind closes as a Y. The island is never undermined in its middle (its blood supply comes from below), so it moves less than a flap: freeing its edges and the skin round it does the work. Suggested here: the direction with the least closure tension in the simulator.",
+    "draw": {
+      "kind": "flap",
+      "type": 5,
+      "direction_deg": 225
+    }
+  },
+  "reference": {
+    "tension_kpa": 0.2,
+    "max_excess": 0.3
+  },
+  "tips": {
+    "lesion": "The island's leading edge is the defect's far side: the margin circle must lie inside the defect.",
+    "closed": "Tie the key sutures, then close the Y's stem behind the island and the island's edges.",
+    "tension": "Point the triangle's apex along the RSTL compass, or lengthen it (Length : width in the Flap panel).",
+    "dog_ears": "Some excess at the Y's stem is expected; a lot means the triangle is too short for the advance.",
+    "sutures": "The island's leading edge carries the pull: a thicker thread, or a longer triangle."
+  },
+  "tension_factors": [
+    1.6,
+    2.5
+  ]
+}

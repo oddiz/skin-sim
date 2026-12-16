@@ -1,0 +1,54 @@
+{
+  "format_version": 1,
+  "title": "Forehead H-plasty",
+  "site": "Face (cheek)",
+  "sheet": {
+    "width": 150,
+    "height": 80,
+    "element_mm": 3.0
+  },
+  "params": {
+    "pin_boundary": false,
+    "shear_modulus_kpa": 40,
+    "thickness": 1.8,
+    "tether_stiffness_kpa_per_mm": 0.8,
+    "fibre_angle_deg": 0
+  },
+  "lesion": {
+    "kind": 1,
+    "diameter": 12,
+    "at": [
+      0,
+      0
+    ]
+  },
+  "margin_mm": 4,
+  "brief": "A 12 mm SCC in the middle of the forehead. With a 4 mm margin the defect is 20 mm across. A vertical ellipse would be long and pull both brows up; the forehead lines run horizontally, so bring skin in along them from both sides.",
+  "goals": [
+    "Design an H-plasty: two advancement flaps, one from each side, their incisions along the horizontal forehead lines.",
+    "Advance both flaps to meet in the middle; tie the key sutures and close the rest."
+  ],
+  "approach": {
+    "text": "An H-plasty (bilateral advancement): two rectangular flaps, each about as long as it is wide relative to the defect, advanced from opposite sides along the forehead lines, so the four long limbs lie in skin creases. Two flaps share the advance, so each moves half as far as a single one would. Burow's triangles at the flaps' bases (Flap panel) remove the dog-ears there. Suggested here: along the forehead lines (sideways); the simulator's tension is about the same in every direction for this design.",
+    "draw": {
+      "kind": "flap",
+      "type": 3,
+      "direction_deg": 0
+    }
+  },
+  "reference": {
+    "tension_kpa": 0.98,
+    "max_excess": 0.28
+  },
+  "tips": {
+    "lesion": "Square the defect around the margin circle, not the lesion.",
+    "closed": "After 'Tie key sutures', close the flaps' long sides and the middle line where they meet.",
+    "tension": "Run the flaps along the horizontal forehead lines (drag sideways); lengthen them (Length : width) and undermine their beds.",
+    "dog_ears": "Dog-ears at the flaps' bases: switch on Burow's triangles in the Flap panel.",
+    "sutures": "The sutures where the two flaps meet carry the advance: a thicker thread, or longer flaps."
+  },
+  "tension_factors": [
+    1.6,
+    2.5
+  ]
+}

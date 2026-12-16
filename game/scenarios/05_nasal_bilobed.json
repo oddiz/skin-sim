@@ -1,0 +1,57 @@
+{
+  "format_version": 1,
+  "title": "Nasal tip bilobed",
+  "site": "Face (cheek)",
+  "sheet": {
+    "width": 70,
+    "height": 60,
+    "element_mm": 2.0
+  },
+  "params": {
+    "pin_boundary": false,
+    "shear_modulus_kpa": 45,
+    "stiffening": 4,
+    "thickness": 2.0,
+    "tether_stiffness_kpa_per_mm": 1.2,
+    "fibre_angle_deg": 0,
+    "prestretch_along_pct": 3,
+    "prestretch_across_pct": 2
+  },
+  "lesion": {
+    "kind": 0,
+    "diameter": 8,
+    "at": [
+      0,
+      0
+    ]
+  },
+  "margin_mm": 3,
+  "brief": "A 71-year-old with an 8 mm nodular BCC on the nasal tip. With a 3 mm margin the defect is 14 mm across. Nasal tip skin is thick, sebaceous and stuck down: it barely stretches, so a direct closure or a single transposition would pull the tip and the alar rims. (Tissue here: the cheek preset made stiffer and more tethered, illustrative.)",
+  "goals": [
+    "Design a bilobed flap that borrows skin from where it is looser (here: any side of the defect; on a real nose, the sidewall and dorsum).",
+    "Raise it, tie the key sutures, then close the remaining gaps without a trapdoor of excess skin."
+  ],
+  "approach": {
+    "text": "A bilobed flap (Zitelli): the first lobe as wide as the defect fills it, the second, narrower lobe fills the first's donor site, and the second's donor site closes in a line where the skin is loosest. The lobes sit on arcs 45 degrees apart (about 90 to 100 degrees in all), pivoting one defect radius from the defect's edge, with a Burow's triangle between the defect and the pivot. Suggested here: the direction with the least closure tension in the simulator.",
+    "draw": {
+      "kind": "flap",
+      "type": 9,
+      "direction_deg": 225
+    }
+  },
+  "reference": {
+    "tension_kpa": 2.18,
+    "max_excess": 0.26
+  },
+  "tips": {
+    "lesion": "The defect is the margin circle: keep the whole lesion with 3 mm all round inside it.",
+    "closed": "After 'Tie key sutures', close the second lobe's donor site and the lobe edges with the Suture tool.",
+    "tension": "Take the lobes from another side: the final donor site should close where the skin gives most.",
+    "dog_ears": "Puckering at the pivot is the bilobed's dog-ear: the Burow's triangle there removes it. Larger total rotation makes it worse.",
+    "sutures": "Nasal skin is unforgiving: fine thread (5-0, 6-0) breaks easily under tension. Lower the tension rather than thicken the thread."
+  },
+  "tension_factors": [
+    1.6,
+    2.5
+  ]
+}
