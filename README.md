@@ -422,6 +422,32 @@ rest: ~1.6 ms per frame (desktop: 98 -> 240 fps). `--bench` also prints a
 per-section breakdown (`Prof` in game/prof.gd) and waits for the skin to
 come to rest (`--bench-frames N`).
 
+While the skin is being dragged the solver dominates. `--bench-drag` (with
+`--bench`) grabs the skin and moves it in a slow loop during the measured
+frames, and prints the solver's mean time per frame and the render-mesh time:
+
+```
+Godot_v4.7.2-stable_win64_console.exe --path game -- --demo-flap --flap-type 2 --bench --bench-drag --bench-frames 300 --screenshot out.png
+```
+
+Solver speed-ups (Dec 2026), none of which changes the answer (the settled
+positions agree to ~1e-8 mm, the solver's own tolerance):
+- The sparse factorisation's symbolic step (fill-reducing ordering) is kept
+  while the Hessian's pattern is unchanged, and the elements are written
+  straight into a pattern built once per mesh instead of being sorted from
+  triplets every Newton iteration (`Simulation::constrained_hessian`).
+- The wrinkling state of each element (an iterative solve) is cached: the
+  line search, the forces and the stiffness ask for it at the same positions.
+  2x2 eigenvalues are computed in closed form.
+- Per-element loops run on all CPU cores (`solver/src/parallel.hpp`); results
+  are summed in element order on one thread, so they are bit-identical to a
+  single-core run. Off in the web build (`threads=no`).
+
+Measured on the flap benchmark (rhomboid flap, 2.5 mm elements, 4-core
+cloud machine): 28 -> 10 ms per frame in the solver alone, 33 -> 14 ms per
+frame in the app. What is left is mostly the sparse LDL^T factorisation
+(Eigen's SimplicialLDLT, single-threaded), ~1.7 ms per Newton iteration.
+
 ## Scenarios (teaching cases)
 
 **Cases** in the top bar (or ⋯ → Scenarios) lists the cases in

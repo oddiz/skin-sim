@@ -148,6 +148,10 @@ concepts. Define abbreviations on first use. Teach the reasoning, not just the c
   Per-frame cost: SkinSheet caches legend / tension lines / lesion & flap info until
   render_version_ changes (++ in update_render_mesh and lesion edits); main.gd skips panel
   updates at rest; the overlay caches the probe. Measure with --bench (Prof sections).
+  Solver speed (exact, see README Performance): constrained_hessian (pattern + slots built once,
+  symbolic LDLT reused while the pattern holds), per-element wrinkling cache (relax_cache_,
+  material_generation_), WorkerPool element loops (SKINSIM_THREADS, off on web; serial ordered
+  sums = bit-identical). --bench-drag measures the solver while dragging.
   G3 Game (look 3): skin_game.gdshader (cel bands, outline in px), game_background.gdshader
   on the drape plane. No 3D glow (bloomed the pale skin, costly on phones): thread/marker
   glow drawn by the overlay (style glow/neon). Effects: game/fx/feedback.gd (2D, anchored

@@ -120,6 +120,8 @@ var _measuring := false
 var _bench_gpu := 0.0
 var _bench_cpu := 0.0
 var _bench_proc := 0.0
+var _bench_step := 0.0  # solver ms, summed over the measured frames
+var _bench_mesh := 0.0  # render mesh building ms, same
 var _panels_version := -1
 var _lesions: Array = []
 ## The current tool's settings (part of ui; kept as a short name).
@@ -1339,8 +1341,8 @@ func _process(delta: float) -> void:
 	ui.set_stats("%s\n%d vertices, %d triangles, %d incisions, %d sutures\n" % [
 			sheet.get_solver_info(), sheet.get_vertex_count(), sheet.get_triangle_count(),
 			sheet.get_cut_count(), sheet.get_suture_count()] \
-		+ "%s: %d it/frame, %.2f ms, residual %s N%s\n" % [
-			"at rest" if s.converged else "solving", s.iterations, s.step_ms, _sci(s.residual), flags] \
+		+ "%s: %d it/frame, %.2f ms (+ mesh %.2f ms), residual %s N%s\n" % [
+			"at rest" if s.converged else "solving", s.iterations, s.step_ms, s.mesh_ms, _sci(s.residual), flags] \
 		+ "energy %.3f N·mm, area ratio %.2f–%.2f, grabs %d\n" % [
 			s.energy, s.min_area_ratio, s.max_area_ratio, s.grabs] \
 		+ _render_stats())
@@ -1856,9 +1858,24 @@ func _save_screenshot_and_quit(path: String) -> void:
 	var bf := args.find("--bench-frames")
 	if args.has("--bench"):
 		frames = int(args[bf + 1]) if bf != -1 and bf + 1 < args.size() else 600
+	# --bench-drag: during the measured frames a finger grabs the skin and
+	# moves it in a slow loop, so the solver works every frame (as when the
+	# user drags tissue) instead of sitting at rest.
+	var drag_bench := args.has("--bench") and args.has("--bench-drag")
+	var drag_from := Vector2(-20, 10)
 	for _frame in frames:
+		if drag_bench and _frame == frames - 61:
+			_set_tool(Tool.GRAB)
+			_touch(0, drag_from, true)
+		elif drag_bench and _frame > frames - 61:
+			var t := (_frame - frames + 61) / 60.0
+			_drag(0, drag_from + Vector2(6.0 * sin(2.0 * t), 4.0 * sin(3.0 * t)))
+		if _frame == frames - 60:
+			Prof.totals.clear()  # sections: averaged over the measured frames only
 		await RenderingServer.frame_post_draw
 		if _frame >= frames - 60 and args.has("--bench"):
+			_bench_step += float(sheet.get_step_info().step_ms)
+			_bench_mesh += float(sheet.get_step_info().mesh_ms)
 			_bench_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
 			_bench_cpu += RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
 			_bench_proc += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
@@ -1876,9 +1893,11 @@ func _save_screenshot_and_quit(path: String) -> void:
 		var keys: Array = Prof.totals.keys()
 		keys.sort_custom(func(x, y): return Prof.totals[x] > Prof.totals[y])
 		for k in keys:
-			print("PROF %-16s %.3f ms/frame" % [k, Prof.totals[k] / 1000.0 / frames])
+			print("PROF %-16s %.3f ms/frame" % [k, Prof.totals[k] / 1000.0 / 60.0])
 		var si: Dictionary = sheet.get_step_info()
-		print("BENCH solver: %s, %d it/frame, step %.2f ms" % ["at rest" if si.converged else "solving", si.iterations, si.step_ms])
+		print("BENCH solver: %s, %d it/frame, step %.2f ms (last frame), %.2f ms mean of 60 frames%s; render mesh %.2f ms mean" % [
+			"at rest" if si.converged else "solving", si.iterations, si.step_ms, _bench_step / 60.0,
+			" while dragging" if drag_bench else "", _bench_mesh / 60.0])
 	var err := get_viewport().get_texture().get_image().save_png(path)
 	print("Screenshot saved to %s (error code %d)" % [path, err])
 	get_tree().quit()
