@@ -1,0 +1,54 @@
+{
+  "format_version": 1,
+  "title": "Forehead A-T above the brow",
+  "site": "Face (cheek)",
+  "sheet": {
+    "width": 120,
+    "height": 80,
+    "element_mm": 2.5
+  },
+  "params": {
+    "pin_boundary": false,
+    "shear_modulus_kpa": 40,
+    "thickness": 1.8,
+    "tether_stiffness_kpa_per_mm": 0.8,
+    "fibre_angle_deg": 0
+  },
+  "lesion": {
+    "kind": 0,
+    "diameter": 10,
+    "at": [
+      0,
+      8
+    ]
+  },
+  "margin_mm": 4,
+  "brief": "A 10 mm BCC on the forehead just above the eyebrow. With a 4 mm margin the defect is 18 mm across. A vertical ellipse would lift the brow; close it so that the long scar hides along the top of the brow. (The brow lies along the sheet's lower side, below the lesion. Tissue: the cheek preset with horizontal forehead lines, illustrative.)",
+  "goals": [
+    "Design an A-T (O-T) plasty with the bar of the T along the brow, below the defect.",
+    "Advance both sides towards the middle, close the T. Watch the tension at the T junction."
+  ],
+  "approach": {
+    "text": "An A-T plasty: the defect becomes a triangle with its base on the brow line, the base extended both ways (each about 1.5 times the defect's diameter). The skin on both sides slides along that line into the triangle; its sides meet as the T's vertical stem and the bar hides along the brow, which stays where it is. The direction is set by the anatomy: towards the brow, straight down. Turned sideways, the same T closes in the simulator with about a quarter of the tension (forehead skin gives more across its horizontal lines than along them), but its bar would then run up through the forehead and the pull would lift the brow. The brow's position is not scored yet, so the reference here is the design along the brow.",
+    "draw": {
+      "kind": "flap",
+      "type": 4,
+      "direction_deg": 270
+    }
+  },
+  "reference": {
+    "tension_kpa": 14.93,
+    "max_excess": 0.33
+  },
+  "tips": {
+    "lesion": "Keep the triangle's sides outside the margin circle all round.",
+    "closed": "After the key sutures, close the stem from the junction upwards and both limbs of the bar.",
+    "tension": "Keep the bar along the brow (drag straight down) and lower the tension another way: undermine above the limbs and on both sides of the stem.",
+    "dog_ears": "Puckering at the bar's ends: the limbs are too short, or remove small Burow's triangles there.",
+    "sutures": "The suture at the T junction carries the most: a stronger thread there, or undermine more."
+  },
+  "tension_factors": [
+    1.6,
+    2.5
+  ]
+}
