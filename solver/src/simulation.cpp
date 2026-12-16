@@ -12,6 +12,7 @@
 #include "skinsim/cuts.hpp"  // point_segment_distance
 #include "skinsim/material.hpp"
 #include "skinsim/mesh.hpp"
+#include "parallel.hpp"
 
 namespace skinsim {
 
@@ -124,6 +125,7 @@ Simulation::Simulation(TriMesh mesh) : mesh_(std::move(mesh)) {
         for (int a = 0; a < 3; ++a) node_area_[t[a]] += area / 3.0;
     }
 
+    relax_cache_.assign(elements_.size(), RelaxCacheEntry{});
     rest_locator_ = TriangleLocator(mesh_.rest_positions, mesh_.triangles);
     vertex_elements_.assign(n, {});
     for (int ei = 0; ei < static_cast<int>(elements_.size()); ++ei)
@@ -231,6 +233,7 @@ void Simulation::update_material() {
     material_.mu = params_.shear_modulus;
     material_.b = params_.stiffening;
     material_.fibres = fibres_;
+    ++material_generation_;  // cached wrinkling states were for the old material
 }
 
 // Wrinkling blends the plain energy W with the relaxed (tension-field) energy
@@ -241,31 +244,59 @@ void Simulation::update_material() {
 // which W_rel alone lacks (crumpled skin can fold over itself; a 2D sheet must not).
 // Stress and stiffness blend the same way (derivatives are linear).
 
-double Simulation::element_energy_density(const Eigen::Matrix2d& F) const {
+// The relaxed (wrinkling) state of element k deformed by Fe, from the cache
+// when the same element was last asked about at exactly the same Fe with the
+// same material. Newton asks for energy, stress and stiffness at the same
+// positions in turn (line search, then gradient, then Hessian), and solving
+// for the wrinkles is the costliest part of each, so this saves two solves
+// out of three. Exact: a hit means identical input, so an identical answer.
+const membrane::RelaxedState& Simulation::relaxed_state(int k, const Eigen::Matrix2d& Fe) const {
+    RelaxCacheEntry& c = relax_cache_[k];
+    if (c.generation != material_generation_ || !(c.Fe == Fe)) {
+        c.state = membrane::relax(Fe, material_);
+        c.Fe = Fe;
+        c.generation = material_generation_;
+    }
+    return c.state;
+}
+
+double Simulation::element_energy_density(const Eigen::Matrix2d& F, int k) const {
     const Eigen::Matrix2d Fe = F * prestretch_;
     double W = membrane::energy_density(Fe, params_.shear_modulus, params_.stiffening);
     if (W == kInf) return kInf;
     W += membrane::fibre_energy_density(Fe, fibres_);
     const double r = params_.wrinkling;
-    if (r > 0.0) W += r * (membrane::relaxed_energy_density(Fe, material_) - W);
+    if (r > 0.0) {
+        const double W_rel = k >= 0 ? membrane::relaxed_energy_density(relaxed_state(k, Fe), material_)
+                                    : membrane::relaxed_energy_density(Fe, material_);
+        W += r * (W_rel - W);
+    }
     return W;
 }
 
-Eigen::Matrix2d Simulation::element_piola(const Eigen::Matrix2d& F) const {
+Eigen::Matrix2d Simulation::element_piola(const Eigen::Matrix2d& F, int k) const {
     const Eigen::Matrix2d Fe = F * prestretch_;
     Eigen::Matrix2d Pe =
         membrane::first_piola(Fe, params_.shear_modulus, params_.stiffening) + membrane::fibre_piola(Fe, fibres_);
     const double r = params_.wrinkling;
-    if (r > 0.0) Pe += r * (membrane::relaxed_piola(Fe, material_) - Pe);
+    if (r > 0.0) {
+        const Eigen::Matrix2d P_rel = k >= 0 ? membrane::relaxed_piola(Fe, relaxed_state(k, Fe), material_)
+                                             : membrane::relaxed_piola(Fe, material_);
+        Pe += r * (P_rel - Pe);
+    }
     return Pe * prestretch_.transpose();
 }
 
-membrane::Mat4 Simulation::element_stiffness(const Eigen::Matrix2d& F) const {
+membrane::Mat4 Simulation::element_stiffness(const Eigen::Matrix2d& F, int k) const {
     const Eigen::Matrix2d Fe = F * prestretch_;
     membrane::Mat4 Ke =
         membrane::stiffness(Fe, params_.shear_modulus, params_.stiffening) + membrane::fibre_stiffness(Fe, fibres_);
     const double r = params_.wrinkling;
-    if (r > 0.0) Ke += r * (membrane::relaxed_stiffness(Fe, material_) - Ke);
+    if (r > 0.0) {
+        const membrane::Mat4 K_rel = k >= 0 ? membrane::relaxed_stiffness(Fe, relaxed_state(k, Fe), material_)
+                                            : membrane::relaxed_stiffness(Fe, material_);
+        Ke += r * (K_rel - Ke);
+    }
     return prestretch_vec_.transpose() * Ke * prestretch_vec_;
 }
 
@@ -508,14 +539,93 @@ Eigen::Matrix2d Simulation::deformation_gradient(const Element& e, const Eigen::
     return F;
 }
 
+// ---------------------------------------------------------------------------
+// Solver workspace: fast Hessian assembly and reuse of the symbolic factorisation
+// ---------------------------------------------------------------------------
+// A sparse matrix in Eigen's default "compressed column" (CSC) format is three
+// arrays: the values, the row index of each value, and where each column
+// starts. Which (row, col) entries exist is the "pattern". For a fixed mesh
+// and fixed pins the element part of the Hessian always has the same
+// pattern; only the values change between Newton iterations.
+//
+// Two things therefore only need doing once per pattern:
+//  1. Working out where each element's 6x6 block lands in the value array
+//     (element_slots). Then assembly is "add 36 numbers at known places",
+//     instead of collecting ~80 000 triplets and sorting them every iteration.
+//  2. The symbolic part of the sparse LDL^T factorisation: a fill-reducing
+//     ordering of the unknowns (AMD, "approximate minimum degree": which
+//     order to eliminate them in so the factor stays sparse) and the
+//     elimination tree. It depends on the pattern only, so for the same
+//     pattern the numbers computed are identical; it was ~10% of solve time.
+//
+// Sutures and lip contact add entries that come and go (a contact pair forms,
+// a thread goes slack), so they are kept out of the fixed pattern and added on
+// top; the factorisation re-checks the final pattern and redoes its symbolic
+// step only when it actually changed.
+struct Simulation::SolverCache::Impl {
+    std::vector<char> fixed;          // the pins the pattern was built for
+    bool pattern_ready = false;
+    SparseMatrix base;                // element + diagonal pattern, values zero
+    std::vector<int> element_slots;   // 36 per element: index into the values, -1 = pinned row/col
+    std::vector<int> diagonal_slots;  // per dof
+
+    // Per-element results, filled in parallel and then summed in element
+    // order on one thread (see parallel.hpp for why that keeps results exact).
+    std::vector<double> element_W;
+    std::vector<Eigen::Matrix2d> element_P;
+    std::vector<Eigen::Matrix<double, 6, 6>> element_K;
+    std::unique_ptr<WorkerPool> pool_;  // created on first use
+    WorkerPool& pool() {
+        if (!pool_) pool_ = std::make_unique<WorkerPool>();
+        return *pool_;
+    }
+
+    Eigen::SimplicialLDLT<SparseMatrix> ldlt;
+    bool analysed = false;
+    std::vector<SparseMatrix::StorageIndex> outer, inner;  // pattern the ordering was computed for
+
+    // Factorise A, reusing the symbolic step when A's pattern is unchanged.
+    // False if the factorisation failed.
+    bool factorize(const SparseMatrix& A) {
+        const auto n_outer = static_cast<size_t>(A.outerSize()) + 1;
+        const auto nnz = static_cast<size_t>(A.nonZeros());
+        const bool same = analysed && outer.size() == n_outer && inner.size() == nnz &&
+                          std::equal(outer.begin(), outer.end(), A.outerIndexPtr(), A.outerIndexPtr() + n_outer) &&
+                          std::equal(inner.begin(), inner.end(), A.innerIndexPtr(), A.innerIndexPtr() + nnz);
+        if (!same) {
+            ldlt.analyzePattern(A);
+            outer.assign(A.outerIndexPtr(), A.outerIndexPtr() + n_outer);
+            inner.assign(A.innerIndexPtr(), A.innerIndexPtr() + nnz);
+            analysed = true;
+        }
+        ldlt.factorize(A);
+        return ldlt.info() == Eigen::Success;
+    }
+};
+
+Simulation::SolverCache::SolverCache() : impl(std::make_unique<Impl>()) {}
+Simulation::SolverCache::~SolverCache() = default;
+Simulation::SolverCache::SolverCache(const SolverCache&) : impl(std::make_unique<Impl>()) {}
+Simulation::SolverCache& Simulation::SolverCache::operator=(const SolverCache&) {
+    impl = std::make_unique<Impl>();
+    return *this;
+}
+
 double Simulation::energy(const Eigen::VectorXd& x) const {
     const double h = params_.thickness;
     double E = 0.0;
 
-    for (const Element& e : elements_) {
-        const double W = element_energy_density(deformation_gradient(e, x));
+    // Energy density of each element, on all cores; then the sum in order.
+    SolverCache::Impl& c = cache_.get();
+    c.element_W.resize(elements_.size());
+    c.pool().run(static_cast<int>(elements_.size()), [&](int begin, int end) {
+        for (int k = begin; k < end; ++k)
+            c.element_W[k] = element_energy_density(deformation_gradient(elements_[k], x), k);
+    });
+    for (size_t k = 0; k < elements_.size(); ++k) {
+        const double W = c.element_W[k];
         if (W == kInf) return kInf;  // inverted element: this state is not allowed
-        E += h * e.area * W;
+        E += h * elements_[k].area * W;
     }
 
     const double k = params_.tether_stiffness;
@@ -540,8 +650,14 @@ Eigen::VectorXd Simulation::gradient(const Eigen::VectorXd& x) const {
     const double h = params_.thickness;
     Eigen::VectorXd g = Eigen::VectorXd::Zero(x.size());
 
-    for (const Element& e : elements_) {
-        const Eigen::Matrix2d P = element_piola(deformation_gradient(e, x));
+    SolverCache::Impl& c = cache_.get();
+    c.element_P.resize(elements_.size());
+    c.pool().run(static_cast<int>(elements_.size()), [&](int begin, int end) {
+        for (int k = begin; k < end; ++k) c.element_P[k] = element_piola(deformation_gradient(elements_[k], x), k);
+    });
+    for (size_t k = 0; k < elements_.size(); ++k) {
+        const Element& e = elements_[k];
+        const Eigen::Matrix2d& P = c.element_P[k];
         // Chain rule: dE/dx_a = h * area * P * grad N_a. This is the internal
         // force the element exerts on node a (with the opposite sign).
         for (int a = 0; a < 3; ++a) {
@@ -587,9 +703,23 @@ Eigen::VectorXd Simulation::gradient(const Eigen::VectorXd& x) const {
     return g;
 }
 
-SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, bool include_grabs) const {
-    const double h = params_.thickness;
+Eigen::Matrix<double, 6, 6> Simulation::element_hessian(const Element& e, const Eigen::VectorXd& x,
+                                                      bool project_psd) const {
+    // &e - elements_.data(): the element's index, for the wrinkling cache.
+    membrane::Mat4 K = element_stiffness(deformation_gradient(e, x), static_cast<int>(&e - elements_.data()));
+    if (project_psd) K = membrane::project_psd(K);
 
+    // B maps the element's 6 nodal coordinates to the 4 entries of vec(F):
+    // vecF[i + 2j] = sum_a x_a[i] * gradN_a[j]  ->  B(i + 2j, 2a + i) = gradN_a[j].
+    Eigen::Matrix<double, 4, 6> B = Eigen::Matrix<double, 4, 6>::Zero();
+    for (int a = 0; a < 3; ++a)
+        for (int i = 0; i < 2; ++i)
+            for (int j = 0; j < 2; ++j) B(i + 2 * j, 2 * a + i) = e.grad_n(a, j);
+
+    return params_.thickness * e.area * B.transpose() * K * B;
+}
+
+SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, bool include_grabs) const {
     // Sparse matrices are built from a list of (row, col, value) "triplets";
     // duplicates are summed, which is exactly what assembly needs (several
     // elements contribute to the same node pair).
@@ -597,17 +727,7 @@ SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, boo
     trip.reserve(elements_.size() * 36 + x.size() + grabs_.size() * 18);
 
     for (const Element& e : elements_) {
-        membrane::Mat4 K = element_stiffness(deformation_gradient(e, x));
-        if (project_psd) K = membrane::project_psd(K);
-
-        // B maps the element's 6 nodal coordinates to the 4 entries of vec(F):
-        // vecF[i + 2j] = sum_a x_a[i] * gradN_a[j]  ->  B(i + 2j, 2a + i) = gradN_a[j].
-        Eigen::Matrix<double, 4, 6> B = Eigen::Matrix<double, 4, 6>::Zero();
-        for (int a = 0; a < 3; ++a)
-            for (int i = 0; i < 2; ++i)
-                for (int j = 0; j < 2; ++j) B(i + 2 * j, 2 * a + i) = e.grad_n(a, j);
-
-        const Eigen::Matrix<double, 6, 6> Ke = h * e.area * B.transpose() * K * B;
+        const Eigen::Matrix<double, 6, 6> Ke = element_hessian(e, x, project_psd);
         for (int r = 0; r < 6; ++r)
             for (int c = 0; c < 6; ++c)
                 trip.emplace_back(2 * e.v[r / 2] + r % 2, 2 * e.v[c / 2] + c % 2, Ke(r, c));
@@ -618,6 +738,15 @@ SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, boo
         for (int i = 0; i < static_cast<int>(x.size()); ++i) trip.emplace_back(i, i, k * tether_weight(i / 2));
     }
 
+    coupling_triplets(x, project_psd, include_grabs, trip);
+
+    SparseMatrix H(x.size(), x.size());
+    H.setFromTriplets(trip.begin(), trip.end());
+    return H;
+}
+
+void Simulation::coupling_triplets(const Eigen::VectorXd& x, bool project_psd, bool include_grabs,
+                                   std::vector<Eigen::Triplet<double>>& trip) const {
     for (const auto& [id, gr] : grabs_) {
         if (!include_grabs) break;
         // p = sum w_a x_a, so d2psi/dx_a dx_b = w_a w_b * (2x2 spring stiffness).
@@ -631,7 +760,6 @@ SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, boo
                         trip.emplace_back(2 * gr.nodes[na] + i, 2 * gr.nodes[nb] + j,
                                           gr.weights[na] * gr.weights[nb] * Kg(i, j));
     }
-
     for (const auto& [id, su] : sutures_) {
         // r = sum c_i x_i, so d2E/dx_i dx_j = c_i c_j K (K = 2x2 thread
         // stiffness). This couples every node of both strips (a dense block),
@@ -663,18 +791,11 @@ SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, boo
         // (Pressed into a lip vertex, the two terms together are w I: a plain
         // spring towards the vertex, never indefinite, and needed whole, or
         // the node could slide round the vertex freely. Kept always.)
-        // (Pressed into a lip vertex, the two terms together are w I: a plain
-        // spring towards the vertex, never indefinite, and needed whole, or
-        // the node could slide round the vertex freely. Kept always.)
         if (c.segment < 0 || !project_psd) K += c.gap * d2g;
         K *= contact_weight(c.node);
         for (int r = 0; r < 6; ++r)
             for (int q = 0; q < 6; ++q) trip.emplace_back(2 * nodes[r / 2] + r % 2, 2 * nodes[q / 2] + q % 2, K(r, q));
     }
-
-    SparseMatrix H(x.size(), x.size());
-    H.setFromTriplets(trip.begin(), trip.end());
-    return H;
 }
 
 SparseMatrix Simulation::constrain(const SparseMatrix& H) const {
@@ -691,6 +812,84 @@ SparseMatrix Simulation::constrain(const SparseMatrix& H) const {
         if (fixed_[i]) trip.emplace_back(i, i, 1.0);
     SparseMatrix A(H.rows(), H.cols());
     A.setFromTriplets(trip.begin(), trip.end());
+    return A;
+}
+
+SparseMatrix Simulation::constrained_hessian(const Eigen::VectorXd& x, bool project_psd) const {
+    SolverCache::Impl& c = cache_.get();
+    const int n = static_cast<int>(x.size());
+    if (!c.pattern_ready || c.fixed != fixed_) {
+        // Pattern: every (free, free) dof pair that shares an element, plus the
+        // whole diagonal (tethers; 1 for pinned dofs). Built from triplets once.
+        std::vector<Eigen::Triplet<double>> trip;
+        trip.reserve(elements_.size() * 36 + n);
+        for (const Element& e : elements_)
+            for (int r = 0; r < 6; ++r)
+                for (int q = 0; q < 6; ++q) {
+                    const int i = 2 * e.v[r / 2] + r % 2, j = 2 * e.v[q / 2] + q % 2;
+                    if (!fixed_[i] && !fixed_[j]) trip.emplace_back(i, j, 0.0);
+                }
+        for (int i = 0; i < n; ++i) trip.emplace_back(i, i, 0.0);
+        c.base = SparseMatrix(n, n);
+        c.base.setFromTriplets(trip.begin(), trip.end());
+        c.base.makeCompressed();
+
+        // Where does entry (i, j) live? Column j's row indices are sorted, so
+        // a binary search finds it.
+        auto slot = [&c](int i, int j) {
+            const auto* rows = c.base.innerIndexPtr();
+            const auto* begin = rows + c.base.outerIndexPtr()[j];
+            const auto* end = rows + c.base.outerIndexPtr()[j + 1];
+            return static_cast<int>(std::lower_bound(begin, end, i) - rows);
+        };
+        c.element_slots.assign(elements_.size() * 36, -1);
+        for (size_t k = 0; k < elements_.size(); ++k) {
+            const Element& e = elements_[k];
+            for (int r = 0; r < 6; ++r)
+                for (int q = 0; q < 6; ++q) {
+                    const int i = 2 * e.v[r / 2] + r % 2, j = 2 * e.v[q / 2] + q % 2;
+                    if (!fixed_[i] && !fixed_[j]) c.element_slots[36 * k + 6 * q + r] = slot(i, j);
+                }
+        }
+        c.diagonal_slots.resize(n);
+        for (int i = 0; i < n; ++i) c.diagonal_slots[i] = slot(i, i);
+        c.fixed = fixed_;
+        c.pattern_ready = true;
+    }
+
+    SparseMatrix A = c.base;  // copies the pattern; values start at zero
+    double* value = A.valuePtr();
+    c.element_K.resize(elements_.size());
+    c.pool().run(static_cast<int>(elements_.size()), [&](int begin, int end) {
+        for (int k = begin; k < end; ++k) c.element_K[k] = element_hessian(elements_[k], x, project_psd);
+    });
+    for (size_t k = 0; k < elements_.size(); ++k) {
+        const Eigen::Matrix<double, 6, 6>& Ke = c.element_K[k];
+        const int* slots = &c.element_slots[36 * k];
+        // Ke.data() is column-major: entry (r, q) at 6 q + r, as the slots are stored.
+        for (int t = 0; t < 36; ++t)
+            if (slots[t] >= 0) value[slots[t]] += Ke.data()[t];
+    }
+    const double k = params_.tether_stiffness;
+    for (int i = 0; i < n; ++i) {
+        if (fixed_[i])
+            value[c.diagonal_slots[i]] = 1.0;
+        else if (k > 0.0)
+            value[c.diagonal_slots[i]] += k * tether_weight(i / 2);
+    }
+
+    // Sutures and contact on top (their pattern changes; see above).
+    std::vector<Eigen::Triplet<double>> trip;
+    coupling_triplets(x, project_psd, /*include_grabs=*/false, trip);
+    trip.erase(std::remove_if(trip.begin(), trip.end(),
+                              [this](const Eigen::Triplet<double>& t) { return fixed_[t.row()] || fixed_[t.col()]; }),
+               trip.end());
+    if (!trip.empty()) {
+        SparseMatrix extra(n, n);
+        extra.setFromTriplets(trip.begin(), trip.end());
+        A += extra;
+        A.makeCompressed();
+    }
     return A;
 }
 
@@ -1571,11 +1770,13 @@ StepInfo Simulation::step(int max_iterations) {
             }
         }
 
-        Eigen::SimplicialLDLT<SparseMatrix> ldlt;
+        // The factorisation lives in cache_, so its symbolic step (ordering)
+        // is reused while the sparsity pattern stays the same.
+        SolverCache::Impl& cache = cache_.get();
+        const Eigen::SimplicialLDLT<SparseMatrix>& ldlt = cache.ldlt;
         Eigen::VectorXd d;
         auto try_solve = [&](const SparseMatrix& A) {
-            ldlt.compute(A);
-            if (ldlt.info() != Eigen::Success || !(ldlt.vectorD().minCoeff() > 0.0)) return false;
+            if (!cache.factorize(A) || !(ldlt.vectorD().minCoeff() > 0.0)) return false;
             const Eigen::VectorXd z = ldlt.solve(-g);
             if (m == 0) {
                 d = z;
@@ -1587,13 +1788,13 @@ StepInfo Simulation::step(int max_iterations) {
             return d.allFinite();
         };
 
-        SparseMatrix H = constrain(hessian(x_, /*project_psd=*/false, /*include_grabs=*/false));
+        SparseMatrix H = constrained_hessian(x_, /*project_psd=*/false);
         bool solved = try_solve(H);
         if (!solved) {
             // Not positive definite: fall back to per-element PSD projection,
             // which is always safe but converges only linearly.
             info.projected = true;
-            H = constrain(hessian(x_, /*project_psd=*/true, /*include_grabs=*/false));
+            H = constrained_hessian(x_, /*project_psd=*/true);
             solved = try_solve(H);
         }
         const double diag_scale = std::max(1e-12, H.diagonal().cwiseAbs().maxCoeff());

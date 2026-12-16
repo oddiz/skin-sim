@@ -419,8 +419,14 @@ void SkinSheet::_process(double /*p_delta*/) {
     // (16.7 ms at 60 frames per second, shared with rendering).
     const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
     last_step_ = s->step(iterations_per_frame_);
-    last_step_ms_ = static_cast<double>(Time::get_singleton()->get_ticks_usec() - t0) / 1000.0;
-    if (last_step_.iterations > 0) update_render_mesh();  // only re-upload when something moved
+    const uint64_t t1 = Time::get_singleton()->get_ticks_usec();
+    last_step_ms_ = static_cast<double>(t1 - t0) / 1000.0;
+    if (last_step_.iterations > 0) {  // only re-upload when something moved
+        update_render_mesh();
+        last_mesh_ms_ = static_cast<double>(Time::get_singleton()->get_ticks_usec() - t1) / 1000.0;
+    } else {
+        last_mesh_ms_ = 0.0;
+    }
     for (const skinsim::SutureBreak& b : s->take_suture_breaks())
         emit_signal("suture_snapped", b.id, to_global(to_godot(b.a)), to_global(to_godot(b.b)), b.tension, b.thread);
 }
@@ -1458,6 +1464,7 @@ Dictionary SkinSheet::get_step_info() const {
     d["energy"] = last_step_.energy;
     d["residual"] = last_step_.residual;
     d["step_ms"] = last_step_ms_;
+    d["mesh_ms"] = last_mesh_ms_;  // building the render mesh from the solver's positions
     const skinsim::Simulation* s = sim();
     d["grabs"] = s ? s->grab_count() : 0;
     d["min_area_ratio"] = s ? s->min_area_ratio() : 1.0;

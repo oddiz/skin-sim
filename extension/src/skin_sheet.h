@@ -425,6 +425,7 @@ private:
     std::unique_ptr<skinsim::Sheet> sheet_;
     skinsim::StepInfo last_step_;
     double last_step_ms_ = 0.0;
+    double last_mesh_ms_ = 0.0;
     double last_cut_ms_ = 0.0;
 
     Ref<ArrayMesh> render_mesh_;
