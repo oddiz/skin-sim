@@ -22,10 +22,14 @@ var pen_path := PackedVector2Array()
 var pen_color := Color.BLACK
 ## Screen positions of the incision being drawn (empty when not cutting).
 var cut_path := PackedVector2Array()
-## Needle entry and current exit (screen) of a suture being placed (empty otherwise).
+## Needle entry and current finger (screen) of a stitch being placed (empty otherwise).
 var suture_line := PackedVector2Array()
 var suture_line_ok := true   # both ends on skin
 var selected_suture := -1
+## The selected stitch, from main.gd (_stitch_ui): id, tied, holding, n
+## (hand's pull), max_n, strength, tension, gap, loop_kpa, met. Empty when
+## there is none.
+var stitch := {}
 ## Fusiform excision being designed (screen points, closed; empty otherwise).
 var excise_outline := PackedVector2Array()
 ## Flap being designed (screen points): defect (PackedVector2Array); flaps,
@@ -174,81 +178,30 @@ func _draw_hook(at: Vector2, skin: Vector2, color: Color) -> void:
 
 func _draw_sutures(font: Font) -> void:
 	if suture_line.size() == 2:
-		# Blue while valid; red when the needle is not over skin.
-		var c := Color(0.2, 0.35, 1.0) if suture_line_ok else Color(0.9, 0.15, 0.15)
-		draw_dashed_line(suture_line[0], suture_line[1], c, 2.0, 6.0)
-		draw_circle(suture_line[0], 3.5, c)
-		draw_circle(suture_line[1], 3.5, c)
+		_draw_needle(suture_line[0], suture_line[1], suture_line_ok)
 	var mouse := get_viewport().get_mouse_position()
 	var hovered := -1
 	var best := 12.0  # px
 	var infos: Array = sheet.get_suture_info()
+	var by_id := {}
 	for su in infos:
+		by_id[su.id] = su
 		var d := Geometry2D.get_closest_point_to_segment(mouse, camera.unproject_position(su.a),
 			camera.unproject_position(su.b)).distance_to(mouse)
 		if d < best:
 			best = d
 			hovered = su.id
+	# World ground plane (x, z) -> screen: affine for the orthographic camera,
+	# so whole polylines are mapped natively (xf * PackedVector2Array).
+	var o := camera.unproject_position(Vector3.ZERO)
+	var xf := Transform2D(camera.unproject_position(Vector3.RIGHT) - o,
+		camera.unproject_position(Vector3.BACK) - o, o)
+	var threads := {}
+	for th in sheet.get_threads():
+		if by_id.has(th.id):
+			threads[th.id] = th
+			_draw_thread(th, by_id[th.id], xf)
 	for su in infos:
-		var a := camera.unproject_position(su.a)  # needle entry
-		var b := camera.unproject_position(su.b)  # needle exit
-		# Colour by load: how close the thread is to its breaking strength
-		# (green, yellow at 50%, red at 100%). Over 100% (snapping off) it
-		# flashes. An unbreakable thread is coloured by closing force instead.
-		var t: float = su.load if su.strength_n > 0.0 else su.force / SUTURE_HIGH_N
-		var color := _load_color(t)
-		if su.slack:
-			color = Color(0.7, 0.7, 0.7)
-		var overloaded: bool = su.load > 1.0
-		if overloaded and fmod(Time.get_ticks_msec() / 250.0, 2.0) < 1.0:
-			color = Color(1, 1, 1)
-		# The thread between the two needle holes; a white halo when selected.
-		var tw: float = style.get("thread_width", 2.5)
-		if su.id == selected_suture:
-			draw_line(a, b, Color(1, 1, 1, 0.9), tw + 4.5, true)
-		var thread: Variant = style.get("thread_color")
-		if thread != null:
-			# A real thread (black nylon): its own colour with a soft shadow;
-			# the load shows only as rings around the needle holes.
-			var sh := Vector2(1.5, 2.0)
-			draw_line(a + sh, b + sh, Color(0, 0, 0, 0.3), tw + 1.5, true)
-			draw_line(a, b, thread, tw, true)
-			# Monofilament catches the light: a thin highlight along it.
-			draw_line(a - Vector2(0.4, 0.5), b - Vector2(0.4, 0.5), Color(1, 1, 1, 0.22), maxf(0.8, tw * 0.35), true)
-			var k := a.lerp(b, 0.3)
-			# The knot's two cut ends ("ears"), a few mm long, splayed apart.
-			var dir := (b - a).normalized() if a.distance_to(b) > 1.0 else Vector2.RIGHT
-			var ear := tw * 4.0
-			for ang in [0.6, -0.6]:
-				var e := k + dir.rotated(PI * 0.5 + ang) * ear
-				draw_line(k + sh, e + sh, Color(0, 0, 0, 0.25), tw * 0.9, true)
-				draw_line(k, e, thread, tw * 0.8, true)
-			draw_circle(k + sh, tw * 1.5, Color(0, 0, 0, 0.3))
-			draw_circle(k, tw * 1.4, thread)
-			draw_circle(k - Vector2(0.4, 0.6) * tw * 0.5, tw * 0.45, Color(1, 1, 1, 0.35))
-			for h in [a, b]:
-				draw_circle(h, 2.2, Color(0.25, 0.04, 0.04, 0.9))
-				if show_suture_dots:
-					draw_arc(h, 4.5 if overloaded else 4.0, 0.0, TAU, 20, Color(color, 0.85), 1.5, true)
-		else:
-			if style.get("glow", false):
-				# A soft halo in the thread's colour (the 2D overlay is not
-				# part of the 3D glow, so it is drawn).
-				draw_line(a, b, Color(color, 0.18), tw + 10.0, true)
-				draw_line(a, b, Color(color, 0.3), tw + 5.0, true)
-			if style.get("outline", false):
-				# A thread coloured by its load, on a dark edge so it reads on skin.
-				draw_line(a, b, Color(0.08, 0.04, 0.04, 0.75), tw + 2.0, true)
-				draw_line(a, b, color, tw, true)
-			else:
-				draw_line(a, b, Color(0.05, 0.05, 0.15), tw, true)
-			if style.get("knot", false):
-				var k := a.lerp(b, 0.3)
-				draw_circle(k, tw * 1.3, Color(0.08, 0.04, 0.04, 0.85))
-				draw_circle(k, tw * 0.8, color)
-			if show_suture_dots:
-				draw_circle(a, 3.5 if overloaded else 3.0, color)
-				draw_circle(b, 3.5 if overloaded else 3.0, color)
 		# Text only where it helps (see label_mode): with many sutures, labels
 		# on every one cover the wound.
 		var show := label_mode == 1
@@ -256,21 +209,189 @@ func _draw_sutures(font: Font) -> void:
 			show = su.id == selected_suture or su.id == hovered or su.load >= LABEL_LOAD
 		if not show:
 			continue
+		var a := camera.unproject_position(su.a)
+		var b := camera.unproject_position(su.b)
 		var label: String
 		if su.slack:
-			label = "slack"
+			label = "loose"
 		elif su.strength_n > 0.0:
-			label = "%.1f N  %.0f%%" % [su.force, su.load * 100.0]
+			label = "%.1f N  %.0f%%" % [su.tension_n, su.load * 100.0]
 		else:
-			label = "%.1f N" % su.force
-		if overloaded:
+			label = "%.1f N" % su.tension_n
+		if su.load > 1.0:
 			label += "  OVER"
-		if su.id == selected_suture:
+		if su.throws >= 3 and not su.square:
+			label = "granny  " + label
+		if su.id == selected_suture and not su.slack:
 			# Loop stress: stress along the thread in the tissue the loop
 			# holds (+ stretched, - squeezed).
 			label += "  %+.0f kPa" % su.loop_stress_kpa
-		_pill(font, _beyond_end(font, a, b, label, 12), label, 12, color)
+		_pill(font, _beyond_end(font, a, b, label, 12), label, 12, _suture_color(su))
+	if not stitch.is_empty() and threads.has(stitch.id):
+		_draw_stitch_ui(font, threads[stitch.id])
 	_draw_snaps(font)
+
+
+## Colour by load: how close the thread is to its breaking strength (green,
+## yellow at 50%, red at 100%; over 100% it flashes). An unbreakable thread
+## is coloured by its tension instead; a loose one is grey.
+func _suture_color(su: Dictionary) -> Color:
+	if su.slack:
+		return Color(0.7, 0.7, 0.7)
+	var color := _load_color(su.load if su.strength_n > 0.0 else su.force / SUTURE_HIGH_N)
+	if su.load > 1.0 and fmod(Time.get_ticks_msec() / 250.0, 2.0) < 1.0:
+		color = Color(1, 1, 1)
+	return color
+
+
+## One stitch's thread (SkinSheet.get_threads entry): the loop over the
+## wound and the two tails, as polylines with a shadow that falls further
+## from the thread the higher it is off the skin (a lifted tail), and the
+## knot: one wrap per throw, two for the surgeon's first.
+func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
+	var tw: float = style.get("thread_width", 2.5)
+	var real: Variant = style.get("thread_color")
+	var color := _suture_color(su)
+	var col: Color = real if real != null else color
+	# The shadow: where the extension says it falls (further for a lifted
+	# thread), plus a small constant offset so a thread lying on the skin
+	# still shows one.
+	var xs := xf.translated(Vector2(0.9, 1.5))
+	var polys := [[xf * (th.loop_2d as PackedVector2Array), xs * (th.loop_shadow_2d as PackedVector2Array)],
+		[xf * (th.tails_2d as PackedVector2Array), xs * (th.tails_shadow_2d as PackedVector2Array)]]
+	# Needle holes, under the thread.
+	var loop_pts: PackedVector2Array = polys[0][0]
+	if loop_pts.size() >= 2:
+		for h in [loop_pts[0], loop_pts[loop_pts.size() - 1]]:
+			draw_circle(h, 2.2, Color(0.25, 0.04, 0.04, 0.9))
+			if show_suture_dots:
+				draw_arc(h, 4.5 if su.load > 1.0 else 4.0, 0.0, TAU, 20, Color(color, 0.85), 1.5, true)
+	# (Anti-aliasing builds extra geometry per call: only where it shows,
+	# not on the soft shadow or the thin highlight.)
+	for pp in polys:
+		if pp[0].size() >= 2:
+			draw_polyline(pp[1], Color(0, 0, 0, 0.25), tw + 1.0)
+	if su.id == selected_suture:
+		for pp in polys:
+			if pp[0].size() >= 2:
+				draw_polyline(pp[0], Color(1, 1, 1, 0.85), tw + 4.5, true)
+	for pp in polys:
+		var pts: PackedVector2Array = pp[0]
+		if pts.size() < 2:
+			continue
+		if style.get("glow", false):
+			draw_polyline(pts, Color(col, 0.18), tw + 10.0, true)
+			draw_polyline(pts, Color(col, 0.3), tw + 5.0, true)
+		if real == null:
+			draw_polyline(pts, Color(0.08, 0.04, 0.04, 0.75), tw + 2.0, true)
+		draw_polyline(pts, col, tw, true)
+		if real != null:
+			# Monofilament catches the light: a thin highlight along it.
+			var hl := Transform2D(0.0, Vector2(-0.4, -0.5)) * pts
+			draw_polyline(hl, Color(1, 1, 1, 0.22), maxf(0.8, tw * 0.35))
+	_draw_knot(th, su, col, tw)
+
+
+func _draw_knot(th: Dictionary, su: Dictionary, col: Color, tw: float) -> void:
+	var k := camera.unproject_position(th.knot)
+	var dir := camera.unproject_position(su.b) - camera.unproject_position(su.a)
+	dir = dir.normalized() if dir.length() > 1.0 else Vector2.RIGHT
+	var across := Vector2(-dir.y, dir.x)
+	var wraps: int = int(th.throws) + 1  # the surgeon's first throw is a double wrap
+	var dark := Color(0.06, 0.04, 0.04, 0.85)
+	# Each wrap: a short thick bar across the thread, outlined (two lines:
+	# far cheaper than a filled polygon, which is triangulated every call).
+	var half := across * tw * 1.9
+	for i in wraps:
+		var c := k + dir * (i - (wraps - 1) * 0.5) * tw * 1.15
+		draw_line(c - half - across, c + half + across, dark, tw * 1.0 + 2.0)
+		draw_line(c - half, c + half, col, tw * 1.0)
+	if th.throws < 3:
+		# Not tied off yet: an amber ring until it is.
+		draw_arc(k, tw * 4.0 + 6.0, 0.0, TAU, 28, Color(1.0, 0.72, 0.2, 0.8), 1.5, true)
+	elif not th.square:
+		draw_arc(k, tw * 4.0 + 6.0, 0.0, TAU, 28, Color(1.0, 0.45, 0.15, 0.9), 2.0, true)
+
+
+## The selected stitch: where to take hold (a pulsing ring on the thread's
+## end until the knot is tied, then a quiet one on the knot), and while the
+## thread is held, a tension gauge round the knot.
+func _draw_stitch_ui(font: Font, th: Dictionary) -> void:
+	var k := camera.unproject_position(th.knot)
+	var end := camera.unproject_position(th.tail_end)
+	var t := Time.get_ticks_msec() / 1000.0
+	var white := Color(1, 1, 1, 0.92)
+	if not stitch.holding:
+		if stitch.tied:
+			draw_arc(k, 11.0, 0.0, TAU, 28, Color(1, 1, 1, 0.55), 1.5, true)
+		else:
+			var pulse := 0.5 + 0.5 * sin(t * 4.0)
+			draw_arc(end, 12.0 + 3.0 * pulse, 0.0, TAU, 32, Color(1, 1, 1, 0.45 + 0.4 * pulse), 2.5, true)
+			draw_circle(end, 4.0, white)
+		return
+
+	# Tension gauge: a 270 degree arc round the knot, filled to the thread's
+	# tension; a white tick for the hand's pull, a red one at the thread's
+	# breaking strength, a green one where the wound edges met.
+	var r := GAUGE_R
+	var start := PI * 0.75
+	var sweep := PI * 1.5
+	var cap: float = stitch.max_n
+	var frac := clampf(maxf(stitch.tension, stitch.n) / cap, 0.0, 1.0)
+	var load: float = stitch.tension / stitch.strength if stitch.strength > 0.0 else stitch.tension / cap
+	draw_arc(k, r, start, start + sweep, 40, Color(0, 0, 0, 0.45), 7.0, true)
+	draw_arc(k, r, start, start + sweep, 40, Color(1, 1, 1, 0.15), 5.0, true)
+	if frac > 0.0:
+		draw_arc(k, r, start, start + sweep * frac, 40, _load_color(load), 5.0, true)
+	var tick := func(value: float, c: Color, w: float):
+		var a := start + sweep * clampf(value / cap, 0.0, 1.0)
+		var u := Vector2(cos(a), sin(a))
+		draw_line(k + u * (r - 7.0), k + u * (r + 7.0), c, w, true)
+	if stitch.strength > 0.0:
+		tick.call(stitch.strength, Color(0.95, 0.15, 0.1), 2.5)
+	if stitch.met > 0.0:
+		tick.call(stitch.met, Color(0.3, 1.0, 0.45), 2.5)
+	tick.call(stitch.n, white, 2.0)
+	var state: String
+	if stitch.gap < 0.0:
+		state = ""
+	elif stitch.gap >= 0.2:
+		state = "gap %.1f mm" % stitch.gap
+	elif stitch.loop_kpa < -20.0:
+		state = "squeezing (%+.0f kPa)" % stitch.loop_kpa
+	else:
+		state = "edges together"
+	var text := "%.2f N" % stitch.tension + ("  ·  " + state if state != "" else "")
+	_pill(font, k + Vector2(-0.5 * font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x, r + 24.0),
+		text, 13, _load_color(load))
+
+
+const GAUGE_R := 40.0  # px, the tension gauge round a held stitch's knot
+
+
+## Placing a stitch: a curved needle (3/8 of a circle) from where it went in
+## to the finger, blue while both ends are on skin, red otherwise.
+func _draw_needle(a: Vector2, b: Vector2, ok: bool) -> void:
+	var c := Color(0.2, 0.35, 1.0) if ok else Color(0.9, 0.15, 0.15)
+	draw_circle(a, 3.5, c)
+	var chord := b - a
+	var length := chord.length()
+	if length < 3.0:
+		return
+	# The arc through a and b bulging by s: radius from the chord and sagitta.
+	var n := Vector2(-chord.y, chord.x) / length
+	var s := 0.35 * length
+	var radius := (length * length * 0.25 + s * s) / (2.0 * s)
+	var centre := (a + b) * 0.5 - n * (radius - s)
+	var ang_a := (a - centre).angle()
+	var delta := wrapf((b - centre).angle() - ang_a, -PI, PI)
+	var pts := PackedVector2Array()
+	for i in 21:
+		var ang := ang_a + delta * i / 20.0
+		pts.append(centre + Vector2(cos(ang), sin(ang)) * radius)
+	draw_polyline(pts, Color(0, 0, 0, 0.55), 5.0, true)
+	draw_polyline(pts, Color(0.86, 0.88, 0.92).lerp(c, 0.25), 2.6, true)
+	draw_circle(b, 3.5, c)
 
 
 ## Where a suture's label goes: past the thread's right-hand end, in line

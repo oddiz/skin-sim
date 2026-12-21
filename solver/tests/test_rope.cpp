@@ -100,16 +100,32 @@ TEST_CASE("suture thread: thread drawn through the knot lengthens the long tail;
     in.held = true;
     in.hold = V3(20, -15, 6);
     for (int f = 0; f < 120; ++f) t.update(in, 1.0 / 60.0);
-    CHECK(t.long_tail_length() == doctest::Approx(tail0 + 6.0));  // the loop crosses twice
     CHECK(t.tail_end().isApprox(in.hold));
+    // Held, the tail runs straight from the knot to the finger.
+    CHECK(t.long_tail_length() == doctest::Approx((in.hold - t.knot()).norm()).epsilon(0.01));
 
-    // Let go: it falls onto the skin.
+    // Let go: it falls onto the skin, as long as the thread drawn through
+    // made it (twice the loop's shortening: the loop crosses the wound twice).
     in.held = false;
     for (int f = 0; f < 300; ++f) t.update(in, 1.0 / 60.0);
+    CHECK(t.long_tail_length() == doctest::Approx(tail0 + 6.0));
     CHECK(t.tail_end().z() < 0.5);
 
     in.throws = 3;
     for (int f = 0; f < 60; ++f) t.update(in, 1.0 / 60.0);
     CHECK(t.long_tail_length() == doctest::Approx(SutureThread::kEar));
     for (const V3& p : t.tails()) CHECK((p - t.knot()).norm() < SutureThread::kEar + 0.5);
+
+    // A locked knot taken hold of again (to pull it tighter): the ear is
+    // drawn out to the finger, and trimmed back when let go.
+    in.held = true;
+    in.hold = V3(15, -10, 5);
+    for (int f = 0; f < 120; ++f) t.update(in, 1.0 / 60.0);
+    CHECK(t.tail_end().isApprox(in.hold));
+    CHECK(t.long_tail_length() == doctest::Approx((in.hold - t.knot()).norm()).epsilon(0.01));
+    in.held = false;
+    for (int f = 0; f < 60; ++f) t.update(in, 1.0 / 60.0);
+    CHECK(t.long_tail_length() == doctest::Approx(SutureThread::kEar));
+    for (const V3& p : t.tails()) CHECK((p - t.knot()).norm() < SutureThread::kEar + 0.5);
+    for (const V3& p : t.tails()) CHECK(p.allFinite());
 }

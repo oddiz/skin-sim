@@ -35,6 +35,7 @@
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
 #include "skinsim/params.hpp"
+#include "skinsim/rope.hpp"
 #include "skinsim/sheet.hpp"
 
 namespace godot {
@@ -238,7 +239,8 @@ public:
     int make_flap(const Vector3& p_start, const Vector3& p_end);
     bool undo_flap();
     // Tie the last flap's key sutures (thread suture_thread). Returns their ids.
-    Array tie_key_sutures(double p_tightness);
+    // p_loose: lay them as loose first throws, to tighten by hand.
+    Array tie_key_sutures(double p_tightness, bool p_loose);
     int get_flap_count() const { return sheet_ ? sheet_->flap_count() : 0; }
     // One Dictionary per flap: type (skinsim::FlapType: 0 advancement,
     // 1 rotation, 2 rhomboid, 3 H-plasty, 4 A-T, 5 V-Y island, 6 keystone,
@@ -300,6 +302,35 @@ public:
     int suture(const Vector3& p_entry, const Vector3& p_exit, double p_tightness);
     // Re-tie a suture with a new tightness (same meaning as above).
     bool set_suture_tightness(int p_id, double p_tightness);
+
+    // --- Stitching by hand (M11) ---
+    // A stitch from entry to exit with the first throw of a surgeon's knot
+    // laid loosely (no tension). Returns its id, or -1 if a point is not on skin.
+    int stitch(const Vector3& p_entry, const Vector3& p_exit);
+    // The hand holds the thread and pulls with this tension (N): the wound
+    // closes as the thread slides through the knot. While held it follows
+    // the hand both ways, down to what the knot held when the grab began.
+    bool set_suture_pull(int p_id, double p_newtons);
+    // The hand has drawn p_mm of thread through the knot since it took hold
+    // (the loop shortens by half: a 1:2 pulley; see Simulation).
+    bool set_suture_drawn(int p_id, double p_mm);
+    // Let go: the knot keeps what the pull gained.
+    bool release_suture_pull(int p_id);
+    // Let go and finish the knot: the remaining throws, square.
+    bool lock_suture(int p_id);
+    // Lay the next throw to side +1 or -1 (see get_threads: side of the
+    // wound, along entry -> exit). 0 = square so far, 1 = granny, -1 = refused.
+    int throw_suture(int p_id, int p_side);
+    bool unthrow_suture(int p_id);  // undo the last throw
+    // The finger holds the long tail's end at a world point, lifted p_height_mm
+    // off the skin; release lets it fall.
+    void set_thread_hold(int p_id, const Vector3& p_world_point, double p_height_mm);
+    void release_thread_hold(int p_id);
+    // The drawn threads, one Dictionary per suture: id, loop and tails
+    // (PackedVector3Array, world, lifted to their height above the skin) with
+    // loop_heights / tail_heights (mm), knot, tail_end (world), long_tail_mm
+    // (the long tail's length), throws, square.
+    Array get_threads() const;
     // Swap one suture's thread for another USP size.
     bool set_suture_thread_of(int p_id, int p_usp_size);
     // True if there is skin under the point (not an open wound, not outside).
@@ -390,6 +421,15 @@ private:
     int suture_thread_ = 4;  // 4-0: a common skin suture on the trunk and limbs
     // Sutures cut out by the user, kept so undo can tie them again.
     std::map<int, skinsim::SutureRecord> removed_sutures_;
+    // The drawn thread of each suture (rope.hpp), by suture id; stepped in
+    // _process. Where the finger holds a long tail's end (sheet mm + height).
+    std::map<int, skinsim::SutureThread> threads_;
+    std::map<int, Eigen::Vector3d> thread_holds_;
+    // Each thread's knot (throws, square) as update_threads last read it, so
+    // get_threads (every frame, for drawing) need not call suture_info again.
+    struct ThreadKnot { int throws = 1; bool square = true; };
+    std::map<int, ThreadKnot> thread_knots_;
+    void update_threads(double p_dt);
     skinsim::ContactParams contact_params_;
     int iterations_per_frame_ = 5;
     bool show_wireframe_ = false;  // on: the triangles over the skin (W)
@@ -425,6 +465,7 @@ private:
     std::unique_ptr<skinsim::Sheet> sheet_;
     skinsim::StepInfo last_step_;
     double last_step_ms_ = 0.0;
+    double last_threads_ms_ = 0.0;  // the suture threads' rope physics, last frame
     double last_cut_ms_ = 0.0;
 
     Ref<ArrayMesh> render_mesh_;

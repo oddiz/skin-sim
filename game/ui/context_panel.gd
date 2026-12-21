@@ -1,16 +1,14 @@
 class_name ContextPanel
 extends PanelContainer
 ## The settings and results for the current tool, and nothing else: picking
-## the Suture tool shows thread, knot tightness and the selected suture;
+## the Suture tool shows the thread and the selected stitch's knot;
 ## picking Flap shows the flap's type and shape. One "page" per tool, built
 ## once; switching tools only swaps which page is visible.
 ##
 ## Tissue properties live in the Tissue drawer (tissue_drawer.gd), view
 ## options in the top bar: they apply whatever the tool.
 
-signal tightness_changed(tightness: float)
 signal remove_suture_requested
-signal adjust_tightness_requested(delta: float)
 signal thread_changed(usp_size: int)
 signal label_mode_changed(mode: int)
 signal tie_key_sutures_requested
@@ -32,7 +30,7 @@ const TOOLS := [
 	{"name": "Cut", "icon": "cut", "key": "C", "plan": false,
 		"how": "Draw an incision; it is made when you lift. Start near an existing cut to join it."},
 	{"name": "Suture", "icon": "suture", "key": "S", "plan": false,
-		"how": "Press where the needle goes in, drag, lift where it comes out. Tap a suture to select it."},
+		"how": "Press where the needle goes in, drag, lift where it comes out. Then pull the thread's end to tighten, and let go to tie the knot."},
 	{"name": "Undermine", "icon": "undermine", "key": "U", "plan": false,
 		"how": "Paint where the skin is freed from the tissue below; it then moves more easily."},
 	{"name": "Lesion", "icon": "lesion", "key": "L", "plan": true,
@@ -71,25 +69,21 @@ const LESION_TYPES := [
 ]
 ## USP thread sizes offered (5 = 5-0).
 const THREADS := [6, 5, 4, 3]
-const TIGHTNESS_STEP := 0.05
 const PEN_COLORS := [Color("#7b3fe4"), Color("#1f6feb"), Color("#1a1a1a")]
 const PEN_NAMES := ["Violet", "Blue", "Black"]
 
 var sheet: SkinSheet
 ## Phone layout: grab bar at the top of the sheet (app_shell.gd drives it).
 var handle: Button
-## Knot tightness for new sutures (and the selected one).
-var tightness := 0.0
 
 var _pages: Array[Control] = []
 var _rows: Array[ParamRow] = []
 var _scroll: ScrollContainer
-var _tightness_slider: HSlider
-var _tightness_value: Label
 var _thread_buttons: Array[Button] = []
 var _label_buttons: Array[Button] = []
 var _suture_card: PanelContainer
 var _suture_title: Label
+var _suture_steps: Label
 var _suture_detail: Label
 var _load_bar: ProgressBar
 var _suture_actions: Array[Button] = []
@@ -277,26 +271,10 @@ func _build_suture(page: VBoxContainer) -> void:
 		strengths.append("%d-0: %.1f N" % [t, SkinSheet.thread_strength(t)])
 	page.add_child(Style.label("Breaks at (knot-pull): " + ", ".join(strengths), "Caption", true))
 
-	var head := HBoxContainer.new()
-	var name_label := Style.label("Knot tightness")
-	name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(name_label)
-	_tightness_value = Style.label("+0%", "Value")
-	head.add_child(_tightness_value)
-	page.add_child(head)
-	_tightness_slider = HSlider.new()
-	_tightness_slider.step = 0.01
-	_tightness_slider.min_value = -0.5
-	_tightness_slider.max_value = 0.6
-	_tightness_slider.value = 0.0
-	_tightness_slider.custom_minimum_size.y = 28
-	_tightness_slider.focus_mode = Control.FOCUS_NONE
-	_tightness_slider.value_changed.connect(func(t: float):
-		tightness = t
-		_tightness_value.text = "%+.0f%%" % (t * 100.0)
-		tightness_changed.emit(t))
-	page.add_child(_tightness_slider)
-	page.add_child(Style.label("0% = the edges just meet. Tighter squeezes the tissue in the loop; below 0 leaves it loose.",
+	_section(page, "Tying")
+	page.add_child(Style.label("1  Place: press at the needle's entry, drag across the wound, lift at the exit. The first throw of a surgeon's knot lies loose.\n"
+		+ "2  Tighten: drag the thread's end (the ring) away from the wound. Each mm you pull closes the gap by about a mm, once the slack is taken up; move back to ease off.\n"
+		+ "3  Let go: the knot is tied off (square) at that tension. Drag its knot again to pull it tighter; it eases back only to what it held.",
 		"Caption", true))
 	_row(page, {"prop": "sutures_can_snap", "label": "Threads can snap", "type": "bool",
 		"tip": "A suture whose thread is pulled harder than its knot-pull strength breaks. Off: it holds, flashing OVER."})
@@ -310,6 +288,8 @@ func _build_suture(page: VBoxContainer) -> void:
 	_suture_title = Style.label("", "")
 	_suture_title.add_theme_font_override("font", Style.FONT_SEMIBOLD)
 	v.add_child(_suture_title)
+	_suture_steps = Style.label("", "Caption", true)
+	v.add_child(_suture_steps)
 	_load_bar = ProgressBar.new()
 	_load_bar.min_value = 0.0
 	_load_bar.max_value = 1.0
@@ -322,13 +302,9 @@ func _build_suture(page: VBoxContainer) -> void:
 	var actions := HBoxContainer.new()
 	actions.add_theme_constant_override("separation", 6)
 	_suture_actions = [
-		_button(actions, "Loosen", "", func(): adjust_tightness_requested.emit(-TIGHTNESS_STEP)),
-		_button(actions, "Tighten", "", func(): adjust_tightness_requested.emit(TIGHTNESS_STEP)),
 		_button(actions, "Cut", "scissors", func(): remove_suture_requested.emit()),
 	]
-	_suture_actions[0].tooltip_text = "Re-tie 5% looser [-]"
-	_suture_actions[1].tooltip_text = "Re-tie 5% tighter [+]"
-	_suture_actions[2].tooltip_text = "Cut the suture out [Del]; undo ties it again"
+	_suture_actions[0].tooltip_text = "Cut the suture out [Del]; undo ties it again"
 	v.add_child(actions)
 	page.add_child(_suture_card)
 
@@ -453,7 +429,7 @@ func _build_flap(page: VBoxContainer) -> void:
 	page.add_child(Style.label("On: the design is drawn on the skin instead of cut. Then cut along it yourself (Cut tool) and remove the defect (Excise tool, tap inside).",
 		"Caption", true))
 	var tie := _button(page, "Tie key sutures", "suture", func(): tie_key_sutures_requested.emit(), "PrimaryButton")
-	tie.tooltip_text = "Ties the last flap's key sutures (thread and tightness from the Suture tool): they pull the flap into place."
+	tie.tooltip_text = "Lays the last flap's key sutures as loose first throws (thread from the Suture tool): tighten and tie each one with the Suture tool to pull the flap into place."
 	_flap_label = Style.label("", "Caption", true)
 	page.add_child(_flap_label)
 
@@ -639,17 +615,6 @@ func refresh() -> void:
 		show_flap_type(sheet.flap_type)
 
 
-func show_suture_tightness(t: float) -> void:
-	tightness = t
-	_tightness_slider.set_value_no_signal(t)
-	_tightness_value.text = "%+.0f%%" % (t * 100.0)
-
-
-## Set the tightness for the next suture (and the selected one), as the slider would.
-func set_tightness(t: float) -> void:
-	_tightness_slider.value = t
-
-
 func show_thread(usp_size: int) -> void:
 	var i := THREADS.find(usp_size)
 	for k in _thread_buttons.size():
@@ -666,20 +631,32 @@ func show_selected_suture(info: Dictionary) -> void:
 		b.disabled = info.is_empty()
 	if info.is_empty():
 		_suture_title.text = "No suture selected"
-		_suture_detail.text = "Tap a suture to select it, then loosen, tighten or cut it."
+		_suture_steps.text = ""
+		_suture_detail.text = "Place a stitch, or tap one to select it (to finish its knot, or cut it)."
 		_load_bar.visible = false
 		return
+	# Where the stitch is in its life: placed, tightened, tied.
+	var throws: int = info.throws
+	var tight: bool = throws > 1 or info.force > 0.0
+	var steps := ["Place ✓", "Tighten" + (" ✓" if tight else ""), "Knot tied" + (" ✓" if throws >= 3 else "")]
+	_suture_steps.text = "  ·  ".join(steps)
+	if throws >= 3 and not info.square:
+		_suture_steps.text += "   (granny knot)"
 	_load_bar.visible = true
 	var load: float = info.load if info.strength_n > 0.0 else 0.0
 	_load_bar.value = clampf(load, 0.0, 1.0)
 	var c := Style.OK if load < 0.5 else (Style.WARN if load < 0.9 else Style.DANGER)
 	_load_bar.add_theme_stylebox_override("fill", Style.box(c, 4, Color(0, 0, 0, 0), 0, 0))
 	if info.slack:
-		_suture_title.text = "Suture #%d · %d-0 · slack" % [info.id, info.thread]
+		_suture_title.text = "Suture #%d · %d-0 · loose" % [info.id, info.thread]
 	else:
 		_suture_title.text = "Suture #%d · %d-0 · %.0f%% of breaking" % [info.id, info.thread, load * 100.0]
-	_suture_detail.text = "Closing force %.2f N (thread %.2f N each way). Loop stress %+.0f kPa. Tied at %+.0f%%." % [
-		info.force, info.tension_n, info.loop_stress_kpa, info.tightness * 100.0]
+	var gap := ""
+	if info.lip_gap_mm >= 0.0:
+		gap = " Edges together." if info.lip_gap_mm < 0.2 else " Edges %.1f mm apart." % info.lip_gap_mm
+	_suture_detail.text = "Thread tension %.2f N (closing force %.2f N).%s Loop stress %+.0f kPa%s." % [
+		info.tension_n, info.force, gap, info.loop_stress_kpa,
+		" (squeezed)" if info.loop_stress_kpa < -20.0 else ""]
 
 
 ## How many skin hooks hold the skin now.

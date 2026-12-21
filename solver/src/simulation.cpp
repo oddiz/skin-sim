@@ -23,6 +23,7 @@ constexpr double kInf = std::numeric_limits<double>::infinity();
 constexpr double kMaxStepFraction = 0.5;  // max node move per iteration, in mean edge lengths
 constexpr double kArmijo = 1e-4;          // required fraction of predicted energy decrease
 constexpr int kMaxLineSearchCuts = 30;    // 2^-30: the step is effectively zero by then
+constexpr int kStallIterations = 60;      // without the residual falling by a tenth: stalled
 constexpr double kRelativeTolerance = 1e-8;
 // Below this relative size, energy differences are dominated by rounding (see step()).
 constexpr double kEnergyRoundoff = 1e-12;
@@ -190,7 +191,7 @@ void Simulation::set_params(const TissueParams& params) {
     params_ = p;
     update_material();
     if (pins_changed) apply_pins();
-    converged_ = false;  // new parameters -> new equilibrium to find
+    wake();  // new parameters -> new equilibrium to find
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +278,7 @@ double Simulation::tether_weight(int node) const {
 void Simulation::set_undermining(const Eigen::VectorXd& u) {
     if (u.size() != undermining_.size()) return;
     undermining_ = u.cwiseMax(0.0).cwiseMin(1.0);
-    converged_ = false;
+    wake();
 }
 
 Eigen::Vector2d Simulation::rest_position_of(const MaterialPoint& p) const {
@@ -294,24 +295,24 @@ bool Simulation::current_position_at_rest(const Eigen::Vector2d& X, Eigen::Vecto
 
 void Simulation::set_grab_params(const GrabParams& params) {
     grab_params_ = sanitized(params);
-    converged_ = false;
+    wake();
 }
 
 void Simulation::set_suture_params(const SutureParams& params) {
     const SutureParams p = sanitized(params);
     const bool strips_changed = p.strip_width != suture_params_.strip_width;
     // Switching snapping on must re-check sutures that are already overloaded.
-    if (p.can_break != suture_params_.can_break) converged_ = false;
+    if (p.can_break != suture_params_.can_break) wake();
     suture_params_ = p;
     if (strips_changed)
         for (auto& [id, su] : sutures_) rebuild_suture(su);
-    converged_ = false;
+    wake();
 }
 
 void Simulation::set_contact_params(const ContactParams& params) {
     contact_params_ = sanitized(params);
     pairs_valid_ = false;
-    converged_ = false;
+    wake();
 }
 
 void Simulation::apply_pins() {
@@ -326,13 +327,13 @@ void Simulation::apply_pins() {
 void Simulation::set_dofs(const Eigen::VectorXd& x) {
     if (x.size() == x_.size()) x_ = x;
     apply_pins();
-    converged_ = false;
+    wake();
 }
 
 void Simulation::reset() {
     x_ = rest_;
     grabs_.clear();
-    converged_ = false;
+    wake();
 }
 
 // ---------------------------------------------------------------------------
@@ -405,7 +406,7 @@ bool Simulation::grab(int id, const Eigen::Vector2d& point) {
     g.offset = centre - point;
     g.target = centre;
     grabs_[id] = std::move(g);
-    converged_ = false;
+    wake();
     return true;
 }
 
@@ -423,7 +424,7 @@ void Simulation::adopt_grabs(const Simulation& other) {
         g.offset = g.target - finger;
         grabs_[id] = std::move(g);
     }
-    converged_ = false;
+    wake();
 }
 
 void Simulation::move_grab(int id, const Eigen::Vector2d& finger) {
@@ -432,7 +433,7 @@ void Simulation::move_grab(int id, const Eigen::Vector2d& finger) {
     const Eigen::Vector2d target = finger + it->second.offset;
     if (it->second.target == target) return;
     it->second.target = target;
-    converged_ = false;
+    wake();
 }
 
 std::vector<GrabInfo> Simulation::grab_info() const {
@@ -482,11 +483,11 @@ Eigen::Matrix2d Simulation::grab_stiffness(const Eigen::Vector2d& r) const {
 }
 
 void Simulation::release_grab(int id) {
-    if (grabs_.erase(id) > 0) converged_ = false;
+    if (grabs_.erase(id) > 0) wake();
 }
 
 void Simulation::release_all_grabs() {
-    if (!grabs_.empty()) converged_ = false;
+    if (!grabs_.empty()) wake();
     grabs_.clear();
 }
 
@@ -967,7 +968,11 @@ void Simulation::rebuild_suture(Suture& s) const {
 // are convex, and E has a continuous slope, like the forceps' Huber spring.
 // In the first term s is replaced by sqrt(s^2 + eps^2), which only differs
 // for s < ~eps: it keeps the across-the-thread stiffness 2P/s finite.
-// After each step the tied length L follows the pull down (ratchet()).
+// While the hand holds the thread, L stays what it was when the grab began:
+// the tension follows the hand both ways (pull harder, the edges close; ease
+// off, they open again), but never drops below what the knot already holds.
+// Letting go (release_suture_pull) is when the knot takes up what the pull
+// gained: L becomes as short as the pull has drawn it (ratchet()).
 namespace {
 constexpr double kPullEps = 0.01;  // mm
 }
@@ -1020,7 +1025,7 @@ void Simulation::set_loop_length(Suture& su, double L) const {
     su.rest_length = std::max(0.0, L);
 }
 
-// While pulled, the knot slides until the loop is no longer than the
+// On letting go, the knot holds the loop as short as the pull drew it: the
 // distance s it spans less the stretch 2P/k the pull holds it at. Since it
 // never slides back, L only ever decreases.
 void Simulation::ratchet(Suture& su) {
@@ -1033,16 +1038,6 @@ void Simulation::ratchet(Suture& su) {
     }
 }
 
-bool Simulation::ratchet_sutures() {
-    bool changed = false;
-    for (auto& [id, su] : sutures_) {
-        const double before = su.rest_length;
-        ratchet(su);
-        changed = changed || su.rest_length != before;
-    }
-    return changed;
-}
-
 int Simulation::add_suture(const MaterialPoint& a, const MaterialPoint& b, double tightness, int thread) {
     if (!valid(a) || !valid(b) || !std::isfinite(tightness)) return -1;
     Suture s;
@@ -1053,7 +1048,7 @@ int Simulation::add_suture(const MaterialPoint& a, const MaterialPoint& b, doubl
     rebuild_suture(s);
     const int id = next_suture_id_++;
     sutures_[id] = std::move(s);
-    converged_ = false;
+    wake();
     return id;
 }
 
@@ -1072,7 +1067,7 @@ bool Simulation::make_suture_loose(int id) {
     su.slid = 0.0;
     const double s = (strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_)).norm();
     set_loop_length(su, s + suture_params_.loose_slack * (su.bite_a.depth + su.bite_b.depth));
-    converged_ = false;
+    wake();
     return true;
 }
 
@@ -1080,15 +1075,47 @@ bool Simulation::set_suture_pull(int id, double tension) {
     auto it = sutures_.find(id);
     if (it == sutures_.end() || !std::isfinite(tension)) return false;
     Suture& su = it->second;
-    if (su.sides.size() >= 2) return false;  // the second throw has locked the first
     tension = std::clamp(tension, 0.0, 1e3);
-    ratchet(su);  // keep what the old pull achieved before it changes
-    su.pull = tension;
-    converged_ = false;
+    su.pull = tension;  // L is left alone until the hand lets go
+    wake();
     // The hand's pull is the thread's tension, known exactly: a thread
     // pulled harder than it can hold snaps there and then.
     const double strength = thread_strength(su.thread);
     if (suture_params_.can_break && strength > 0.0 && tension > strength) snap_suture(id);
+    return true;
+}
+
+bool Simulation::set_suture_drawn(int id, double mm) {
+    auto it = sutures_.find(id);
+    if (it == sutures_.end() || !std::isfinite(mm)) return false;
+    Suture& su = it->second;
+    if (su.grab_L < 0.0) {  // taking hold: what the knot holds now is the floor
+        su.grab_L = su.rest_length;
+        su.grab_slid = su.slid;
+    }
+    const double L = std::max(0.0, su.grab_L - std::clamp(mm, 0.0, 1e4));
+    su.slid = su.grab_slid + (su.grab_L - L);
+    set_loop_length(su, L);
+    wake();
+    return true;
+}
+
+bool Simulation::release_suture_pull(int id) {
+    auto it = sutures_.find(id);
+    if (it == sutures_.end()) return false;
+    ratchet(it->second);
+    it->second.grab_L = -1.0;
+    it->second.pull = 0.0;
+    wake();
+    return true;
+}
+
+bool Simulation::lock_suture(int id) {
+    auto it = sutures_.find(id);
+    if (it == sutures_.end()) return false;
+    release_suture_pull(id);
+    Suture& su = it->second;
+    while (su.sides.size() < 3) su.sides.push_back(-su.sides.back());  // alternating: square
     return true;
 }
 
@@ -1098,7 +1125,7 @@ int Simulation::add_suture_throw(int id, int side) {
     Suture& su = it->second;
     ratchet(su);
     su.pull = 0.0;
-    converged_ = false;
+    wake();
     side = side >= 0 ? +1 : -1;
     const bool granny = side == su.sides.back();
     su.sides.push_back(side);
@@ -1117,7 +1144,7 @@ bool Simulation::set_suture_tightness(int id, double tightness) {
     if (it == sutures_.end() || !std::isfinite(tightness)) return false;
     it->second.tightness = tightness;
     rebuild_suture(it->second);
-    converged_ = false;
+    wake();
     return true;
 }
 
@@ -1125,7 +1152,7 @@ bool Simulation::set_suture_thread(int id, int thread) {
     auto it = sutures_.find(id);
     if (it == sutures_.end()) return false;
     it->second.thread = thread_strength(thread) > 0.0 ? thread : 0;
-    converged_ = false;  // a weaker thread may now be overloaded
+    wake();  // a weaker thread may now be overloaded
     return true;
 }
 
@@ -1173,17 +1200,17 @@ void Simulation::snap_suture(int id) {
     brk.thread = su.thread;
     sutures_.erase(it);
     suture_breaks_.push_back(brk);
-    converged_ = false;
+    wake();
 }
 
 bool Simulation::remove_suture(int id) {
     if (sutures_.erase(id) == 0) return false;
-    converged_ = false;
+    wake();
     return true;
 }
 
 void Simulation::clear_sutures() {
-    if (!sutures_.empty()) converged_ = false;
+    if (!sutures_.empty()) wake();
     sutures_.clear();
 }
 
@@ -1207,7 +1234,9 @@ std::vector<SutureInfo> Simulation::suture_info() const {
         info.square = true;
         for (size_t i = 1; i < su.sides.size(); ++i) info.square = info.square && su.sides[i] != su.sides[i - 1];
         info.pull = su.pull;
-        info.slack = std::max(0.0, su.rest_length - (ca - cb).norm());
+        // A thread the hand is pulling is taut, whatever length the knot
+        // has taken up so far (it is drawn through as the hand pulls).
+        info.slack = su.pull > 0.0 ? 0.0 : std::max(0.0, su.rest_length - (ca - cb).norm());
         info.slid = su.slid;
         if (valid(su.bite_a.edge) && valid(su.bite_b.edge))
             info.lip_gap = (point_at(su.bite_a.edge, x_) - point_at(su.bite_b.edge, x_)).norm();
@@ -1350,7 +1379,7 @@ int Simulation::restore_suture(const SutureRecord& r) {
     const int id = (r.id > 0 && sutures_.count(r.id) == 0) ? r.id : next_suture_id_;
     sutures_[id] = std::move(s);
     next_suture_id_ = std::max(next_suture_id_, id + 1);
-    converged_ = false;
+    wake();
     return id;
 }
 
@@ -1362,7 +1391,7 @@ void Simulation::adopt_sutures(const Simulation& other) {
         if (other.suture_record(id, r)) restore_suture(r);
     }
     next_suture_id_ = std::max(next_suture_id_, other.next_suture_id_);
-    converged_ = false;
+    wake();
 }
 
 std::vector<SutureBreak> Simulation::take_suture_breaks() {
@@ -1659,6 +1688,26 @@ ContactInfo Simulation::contact_info() const {
 // Newton's method
 // ---------------------------------------------------------------------------
 
+void Simulation::FactorCache::factorize(const SparseMatrix& A) {
+    if (!A.isCompressed()) {  // (the pattern below is read from the compressed arrays)
+        SparseMatrix c = A;
+        c.makeCompressed();
+        factorize(c);
+        return;
+    }
+    const auto n_outer = static_cast<size_t>(A.outerSize()) + 1;
+    const auto n_inner = static_cast<size_t>(A.nonZeros());
+    const bool same = outer.size() == n_outer && inner.size() == n_inner &&
+                      std::equal(outer.begin(), outer.end(), A.outerIndexPtr()) &&
+                      std::equal(inner.begin(), inner.end(), A.innerIndexPtr());
+    if (!same) {
+        ldlt.analyzePattern(A);
+        outer.assign(A.outerIndexPtr(), A.outerIndexPtr() + n_outer);
+        inner.assign(A.innerIndexPtr(), A.innerIndexPtr() + n_inner);
+    }
+    ldlt.factorize(A);
+}
+
 StepInfo Simulation::step(int max_iterations) {
     if (converged_) {
         StepInfo idle = last_info_;
@@ -1719,10 +1768,10 @@ StepInfo Simulation::step(int max_iterations) {
             }
         }
 
-        Eigen::SimplicialLDLT<SparseMatrix> ldlt;
+        Eigen::SimplicialLDLT<SparseMatrix>& ldlt = factor_.ldlt;
         Eigen::VectorXd d;
         auto try_solve = [&](const SparseMatrix& A) {
-            ldlt.compute(A);
+            factor_.factorize(A);
             if (ldlt.info() != Eigen::Success || !(ldlt.vectorD().minCoeff() > 0.0)) return false;
             const Eigen::VectorXd z = ldlt.solve(-g);
             if (m == 0) {
@@ -1831,14 +1880,22 @@ StepInfo Simulation::step(int max_iterations) {
         g = free_gradient(x_);
         info.residual = max_node_force(g);
         ++info.iterations;
+        // Still getting somewhere? A healthy Newton solve cuts the residual
+        // by far more than a tenth in a few iterations; one that has not in
+        // kStallIterations (about a dozen frames) is going nowhere, and it
+        // would otherwise cost every frame from now on (until the next change).
+        if (info.residual < 0.9 * stall_best_) {
+            stall_best_ = info.residual;
+            stall_count_ = 0;
+        } else if (++stall_count_ >= kStallIterations) {
+            info.stalled = true;
+            break;
+        }
     }
 
     info.energy = E;
     info.converged = info.residual <= tol || info.stalled;
     converged_ = info.converged;
-    // Stitches being pulled: the knot slides to where the pull has drawn the
-    // loop, and holds it there (the energy at x_ is unchanged by this).
-    ratchet_sutures();
     // At equilibrium, a suture pulled beyond its thread's strength snaps;
     // the sheet then has to settle again.
     if (converged_ && snap_overloaded_suture()) info.converged = false;

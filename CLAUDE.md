@@ -91,6 +91,16 @@ concepts. Define abbreviations on first use. Teach the reasoning, not just the c
   outward: designs the excision around it and the flap together (solver/flaps.hpp, rest
   coordinates), preview + panel parameters, then cuts, removes and undermines in one undo
   step (Sheet::make_flap). "Tie key sutures"; base stress readout.
+- M11: stitching by hand. Place (needle in/out) lays a loose surgeon's first throw; drag the
+  thread's end to pull: finger travel (mm on the skin) = thread drawn through the knot,
+  loop shortens as much (user: 1:1, after trying 1:2; Simulation::set_suture_drawn, never past the
+  loop length at the grab's start), tension emerges from the skin. set_suture_pull (force
+  P, energy 2P*s + spring) stays in the solver, unused by the app. Letting go
+  (release_suture_pull: no slip) ties
+  the knot off square (lock_suture; user: no throw gestures, they don't teach). A tied knot
+  can be grabbed again to pull tighter. Simulation::add_loose_suture / set_suture_pull;
+  add_suture(tightness) still ties finished knots (demos, probes). Thread = PBD rope (solver/rope.hpp, SutureThread), one-way coupled, drawn by the
+  overlay. Key sutures laid loose. --demo-stitch [--stitch-stage 0..5] (desktop resolution; 5 = fiddle + cut, frame times).
 
 - UI revision (plan: UI1 foundation, UI2 phone + navigation, UI3 tissue drawer, UI4 guidance):
   UI built in code under game/ui/ (style.gd tokens + Theme, app_shell, context_panel per tool,

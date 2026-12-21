@@ -148,7 +148,8 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_flap_preview", "start", "end"), &SkinSheet::get_flap_preview);
     ClassDB::bind_method(D_METHOD("make_flap", "start", "end"), &SkinSheet::make_flap);
     ClassDB::bind_method(D_METHOD("undo_flap"), &SkinSheet::undo_flap);
-    ClassDB::bind_method(D_METHOD("tie_key_sutures", "tightness"), &SkinSheet::tie_key_sutures);
+    ClassDB::bind_method(D_METHOD("tie_key_sutures", "tightness", "loose"), &SkinSheet::tie_key_sutures,
+                         DEFVAL(false));
     ClassDB::bind_method(D_METHOD("get_flap_count"), &SkinSheet::get_flap_count);
     ClassDB::bind_method(D_METHOD("get_flap_info"), &SkinSheet::get_flap_info);
     ClassDB::bind_method(D_METHOD("get_flap_design_rest", "start", "end"), &SkinSheet::get_flap_design_rest);
@@ -249,6 +250,16 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_last_cut_ms"), &SkinSheet::get_last_cut_ms);
     ClassDB::bind_method(D_METHOD("suture", "entry", "exit", "tightness"), &SkinSheet::suture);
     ClassDB::bind_method(D_METHOD("set_suture_tightness", "id", "tightness"), &SkinSheet::set_suture_tightness);
+    ClassDB::bind_method(D_METHOD("stitch", "entry", "exit"), &SkinSheet::stitch);
+    ClassDB::bind_method(D_METHOD("set_suture_pull", "id", "newtons"), &SkinSheet::set_suture_pull);
+    ClassDB::bind_method(D_METHOD("throw_suture", "id", "side"), &SkinSheet::throw_suture);
+    ClassDB::bind_method(D_METHOD("unthrow_suture", "id"), &SkinSheet::unthrow_suture);
+    ClassDB::bind_method(D_METHOD("release_suture_pull", "id"), &SkinSheet::release_suture_pull);
+    ClassDB::bind_method(D_METHOD("set_suture_drawn", "id", "mm"), &SkinSheet::set_suture_drawn);
+    ClassDB::bind_method(D_METHOD("lock_suture", "id"), &SkinSheet::lock_suture);
+    ClassDB::bind_method(D_METHOD("set_thread_hold", "id", "world_point", "height_mm"), &SkinSheet::set_thread_hold);
+    ClassDB::bind_method(D_METHOD("release_thread_hold", "id"), &SkinSheet::release_thread_hold);
+    ClassDB::bind_method(D_METHOD("get_threads"), &SkinSheet::get_threads);
     ClassDB::bind_method(D_METHOD("pick_suture", "point", "max_distance_mm"), &SkinSheet::pick_suture);
     ClassDB::bind_method(D_METHOD("is_on_skin", "point"), &SkinSheet::is_on_skin);
     ClassDB::bind_method(D_METHOD("remove_suture", "id"), &SkinSheet::remove_suture);
@@ -412,7 +423,7 @@ void SkinSheet::_ready() {
     set_process(true);  // ask Godot to call _process() every frame
 }
 
-void SkinSheet::_process(double /*p_delta*/) {
+void SkinSheet::_process(double p_delta) {
     skinsim::Simulation* s = sim();
     if (!s) return;
     // Measure solver time so the HUD can show whether we fit in the frame budget
@@ -423,6 +434,41 @@ void SkinSheet::_process(double /*p_delta*/) {
     if (last_step_.iterations > 0) update_render_mesh();  // only re-upload when something moved
     for (const skinsim::SutureBreak& b : s->take_suture_breaks())
         emit_signal("suture_snapped", b.id, to_global(to_godot(b.a)), to_global(to_godot(b.b)), b.tension, b.thread);
+    const uint64_t t1 = Time::get_singleton()->get_ticks_usec();
+    update_threads(p_delta);
+    last_threads_ms_ = static_cast<double>(Time::get_singleton()->get_ticks_usec() - t1) / 1000.0;
+}
+
+// One thread per suture, following its needle holes and its loop's slack.
+// Threads of sutures that are gone (cut, snapped, undone) go too.
+void SkinSheet::update_threads(double p_dt) {
+    const skinsim::Simulation* s = sim();
+    std::map<int, skinsim::SutureThread> kept;
+    thread_knots_.clear();
+    if (s) {
+        for (const skinsim::SutureInfo& su : s->suture_info()) {
+            thread_knots_[su.id] = ThreadKnot{su.throws, su.square};
+            skinsim::SutureThread::Input in;
+            in.hole_a = su.a;
+            in.hole_b = su.b;
+            in.slack = su.slack;
+            in.slid = su.slid;
+            in.throws = su.throws;
+            auto hold = thread_holds_.find(su.id);
+            in.held = hold != thread_holds_.end();
+            if (in.held) in.hold = hold->second;
+            auto it = threads_.find(su.id);
+            if (it == threads_.end()) {
+                kept.emplace(su.id, skinsim::SutureThread(in));
+            } else {
+                it->second.update(in, p_dt);
+                kept.emplace(su.id, std::move(it->second));
+            }
+        }
+    }
+    threads_.swap(kept);
+    for (auto it = thread_holds_.begin(); it != thread_holds_.end();)
+        it = threads_.count(it->first) ? std::next(it) : thread_holds_.erase(it);
 }
 
 // ---------------------------------------------------------------------------
@@ -697,10 +743,11 @@ bool SkinSheet::undo_flap() {
     return true;
 }
 
-Array SkinSheet::tie_key_sutures(double p_tightness) {
+Array SkinSheet::tie_key_sutures(double p_tightness, bool p_loose) {
     Array out;
     if (!sheet_ || sheet_->flap_count() == 0) return out;
-    for (int id : sheet_->tie_key_sutures(sheet_->flap_count() - 1, p_tightness, suture_thread_)) out.push_back(id);
+    for (int id : sheet_->tie_key_sutures(sheet_->flap_count() - 1, p_tightness, suture_thread_, p_loose))
+        out.push_back(id);
     return out;
 }
 
@@ -1249,6 +1296,109 @@ int SkinSheet::suture(const Vector3& p_entry, const Vector3& p_exit, double p_ti
     return s->add_suture(a, b, p_tightness, suture_thread_);
 }
 
+int SkinSheet::stitch(const Vector3& p_entry, const Vector3& p_exit) {
+    skinsim::Simulation* s = sim();
+    skinsim::MaterialPoint a, b;
+    if (!s || !s->material_point_at(world_to_sheet(p_entry), a) || !s->material_point_at(world_to_sheet(p_exit), b))
+        return -1;
+    if ((s->position_of(a) - s->position_of(b)).norm() < 1e-6) return -1;
+    return s->add_loose_suture(a, b, suture_thread_);
+}
+
+bool SkinSheet::set_suture_pull(int p_id, double p_newtons) {
+    skinsim::Simulation* s = sim();
+    return s && s->set_suture_pull(p_id, p_newtons);
+}
+
+bool SkinSheet::set_suture_drawn(int p_id, double p_mm) {
+    skinsim::Simulation* s = sim();
+    return s && s->set_suture_drawn(p_id, p_mm);
+}
+
+bool SkinSheet::release_suture_pull(int p_id) {
+    skinsim::Simulation* s = sim();
+    return s && s->release_suture_pull(p_id);
+}
+
+bool SkinSheet::lock_suture(int p_id) {
+    skinsim::Simulation* s = sim();
+    return s && s->lock_suture(p_id);
+}
+
+int SkinSheet::throw_suture(int p_id, int p_side) {
+    skinsim::Simulation* s = sim();
+    return s ? s->add_suture_throw(p_id, p_side) : -1;
+}
+
+bool SkinSheet::unthrow_suture(int p_id) {
+    skinsim::Simulation* s = sim();
+    return s && s->remove_suture_throw(p_id);
+}
+
+void SkinSheet::set_thread_hold(int p_id, const Vector3& p_world_point, double p_height_mm) {
+    const Eigen::Vector2d p = world_to_sheet(p_world_point);
+    thread_holds_[p_id] = Eigen::Vector3d(p.x(), p.y(), std::max(0.0, p_height_mm));
+}
+
+void SkinSheet::release_thread_hold(int p_id) { thread_holds_.erase(p_id); }
+
+Array SkinSheet::get_threads() const {
+    Array out;
+    auto world = [&](const Eigen::Vector3d& p) {
+        return to_global(to_godot(Eigen::Vector2d(p.x(), p.y()), static_cast<real_t>(p.z())));
+    };
+    // For drawing (the overlay maps them to the screen with one affine
+    // transform, natively, instead of a GDScript loop per point): each point
+    // on the ground plane as world (x, z), and where its shadow falls from a
+    // fixed light above and behind the viewer's left shoulder: the higher the
+    // thread is lifted, the further its shadow from it (down-right on screen).
+    auto ground = [&](const Eigen::Vector2d& p) {
+        const Vector3 w = to_global(to_godot(p, 0.0f));
+        return Vector2(w.x, w.z);
+    };
+    auto polyline = [&](const std::vector<Eigen::Vector3d>& pts, PackedVector3Array& xyz, PackedFloat32Array& h,
+                        PackedVector2Array& flat, PackedVector2Array& shadow) {
+        const int64_t n = static_cast<int64_t>(pts.size());
+        xyz.resize(n);
+        h.resize(n);
+        flat.resize(n);
+        shadow.resize(n);
+        for (int64_t i = 0; i < n; ++i) {
+            const Eigen::Vector3d& p = pts[static_cast<size_t>(i)];
+            xyz.set(i, world(p));
+            h.set(i, static_cast<float>(p.z()));
+            flat.set(i, ground(p.head<2>()));
+            shadow.set(i, ground(p.head<2>() + p.z() * Eigen::Vector2d(0.3, -0.5)));
+        }
+    };
+    for (const auto& [id, t] : threads_) {
+        auto knot = thread_knots_.find(id);
+        if (knot == thread_knots_.end()) continue;
+        Dictionary d;
+        d["id"] = id;
+        PackedVector3Array loop, tails;
+        PackedFloat32Array loop_h, tail_h;
+        PackedVector2Array loop_2d, loop_sh, tails_2d, tails_sh;
+        polyline(t.loop(), loop, loop_h, loop_2d, loop_sh);
+        polyline(t.tails(), tails, tail_h, tails_2d, tails_sh);
+        d["loop"] = loop;
+        d["loop_heights"] = loop_h;
+        d["tails"] = tails;
+        d["tail_heights"] = tail_h;
+        d["loop_2d"] = loop_2d;  // ground (world x, z)
+        d["loop_shadow_2d"] = loop_sh;
+        d["tails_2d"] = tails_2d;
+        d["tails_shadow_2d"] = tails_sh;
+        d["knot"] = world(t.knot());
+        d["tail_end"] = world(t.tail_end());
+        d["long_tail_mm"] = t.long_tail_length();
+        d["throws"] = knot->second.throws;
+        d["square"] = knot->second.square;
+        out.push_back(d);
+    }
+    return out;
+}
+
 bool SkinSheet::set_suture_thread_of(int p_id, int p_usp_size) {
     skinsim::Simulation* s = sim();
     return s && s->set_suture_thread(p_id, std::clamp(p_usp_size, 2, 7));
@@ -1327,6 +1477,11 @@ Array SkinSheet::get_suture_info() const {
         d["tension_n"] = su.tension;
         d["strength_n"] = su.strength;
         d["load"] = su.load;
+        d["throws"] = su.throws;
+        d["square"] = su.square;
+        d["pull_n"] = su.pull;
+        d["lip_gap_mm"] = su.lip_gap;
+        d["slack_mm"] = su.slack;
         out.push_back(d);
     }
     return out;
@@ -1458,6 +1613,7 @@ Dictionary SkinSheet::get_step_info() const {
     d["energy"] = last_step_.energy;
     d["residual"] = last_step_.residual;
     d["step_ms"] = last_step_ms_;
+    d["threads_ms"] = last_threads_ms_;
     const skinsim::Simulation* s = sim();
     d["grabs"] = s ? s->grab_count() : 0;
     d["min_area_ratio"] = s ? s->min_area_ratio() : 1.0;

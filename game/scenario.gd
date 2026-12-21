@@ -25,7 +25,7 @@ const DEFAULT_TIP := {
 	"closed": "Bring all the lips together with sutures.",
 	"tension": "Lower the tension: orientation along the RSTL, undermining, a flap.",
 	"dog_ears": "Remove the dog-ears, or lengthen the design.",
-	"sutures": "Use stronger thread or reduce the tension.",
+	"sutures": "Use stronger thread or reduce the tension; finish every knot with its two locking throws, alternating sides.",
 }
 
 var data: Dictionary
@@ -208,14 +208,24 @@ func score(main: Node) -> Dictionary:
 	var worst := 0.0
 	var at_risk := 0
 	var count := 0
+	var unfinished := 0  # knots without their locking throws
+	var granny := 0
 	for su in sheet.get_suture_info():
 		count += 1
 		worst = maxf(worst, su.load)
 		if su.load > LOAD_AMBER:
 			at_risk += 1
-	var gs := 2 if snapped > 0 else (1 if at_risk > 0 else 0)
+		if su.throws < 3:
+			unfinished += 1
+		elif not su.square:
+			granny += 1
+	var gs := 2 if snapped > 0 else (1 if at_risk > 0 or unfinished > 0 or granny > 0 else 0)
 	var sv := "%d snapped" % snapped if snapped > 0 else \
 		("%d sutures, highest load %.0f%%" % [count, 100.0 * worst] if count > 0 else "none")
+	if snapped == 0 and unfinished > 0:
+		sv += "; %d knot%s not locked" % [unfinished, "" if unfinished == 1 else "s"]
+	if snapped == 0 and granny > 0:
+		sv += "; %d granny knot%s" % [granny, "" if granny == 1 else "s"]
 	add.call("sutures", "Sutures", gs, sv)
 
 	var reds := items.filter(func(i): return i.grade == 2).size()

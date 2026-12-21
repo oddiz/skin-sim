@@ -230,8 +230,12 @@ void SutureThread::update(const Input& in, double dt) {
     const double span = (in.hole_b - in.hole_a).norm();
     const double loop = span + kSlackShown * std::max(0.0, in.slack);
     const bool locked = in.throws >= 3;
-    if (locked && !was_locked_) {
-        // The tails are cut: what is left of each sticks out of the knot.
+    const bool held = in.held && in.hold.allFinite();
+    // The tails are cut when the knot is locked; a locked knot taken hold of
+    // again (to pull it tighter) has its ear drawn out to the finger, and
+    // trimmed back when let go.
+    if (locked && !held && (!was_locked_ || was_held_)) {
+        // What is left of each tail sticks out of the knot.
         for (const std::vector<int>* tail : {&short_, &long_}) {
             const Vec3 k = rope_.position(knot_);
             Vec3 dir = rope_.position((*tail)[1]) - k;
@@ -248,20 +252,26 @@ void SutureThread::update(const Input& in, double dt) {
         locked ? kEar : kShortTail,
         locked ? kEar : std::min(kMaxLongTail, kLongTail + 2.0 * std::max(0.0, in.slid)),
     };
+    // Held by the finger, the long tail runs straight from the knot to it:
+    // a pulled thread is taut (where the finger is nearer, it is thread
+    // gathered in the hand).
+    double held_tail = -1.0;
+    if (held) held_tail = std::max(kEar, (in.hold - knot()).norm());
     for (int s = 0; s < 4; ++s) {
-        const double piece = lengths[s] / static_cast<double>(segments_of_[s].size());
+        const double length = (s == 3 && held_tail > 0.0) ? held_tail : lengths[s];
+        const double piece = length / static_cast<double>(segments_of_[s].size());
         for (int seg : segments_of_[s]) rope_.set_rest_length(seg, piece);
     }
 
     // The long tail's end goes where the finger is; let go, it falls.
-    if (in.held && in.hold.allFinite() && !locked) {
+    if (held) {
         rope_.pin(long_.back(), in.hold);
     } else if (was_held_ || rope_.pinned(long_.back())) {
         rope_.unpin(long_.back());
     }
-    was_held_ = in.held && !locked;
+    was_held_ = held;
     // Trimmed ears are short and stiff: they stick out of the knot.
-    rope_.params().bending = locked ? 0.8 : RopeParams{}.bending;
+    rope_.params().bending = locked && !held ? 0.8 : RopeParams{}.bending;
     rope_.step(dt);
 }
 

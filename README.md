@@ -172,9 +172,10 @@ skin again.
 | Drag, then hold still ~0.6 s | Set a **skin hook**: a ring fills, and the grab stays when you let go (also while you suture or cut). Drag a hook to move it (Grab tool); tap it to let go (any tool). Grab panel: "Every grab holds", "Release all"; in any tool, "Release hooks" in the top bar lets them all go |
 | Two fingers / wheel / right drag | Pan and zoom the view; Home fits the skin again |
 | Drag (Cut tool, C), or Shift + drag | Draw an incision: the skin opens behind the blade as you draw (cut in ~3 mm pieces, one re-mesh per frame; the whole stroke is one undo step) |
-| Drag (Suture tool, S) | Press at the needle entry, release at the exit: a suture tied with the panel's knot tightness |
-| Tap a suture (Suture tool) | Select it; the knot tightness slider and thread picker then apply to it |
-| - / + (or the buttons next to it) | Loosen / tighten the selected suture by 5% |
+| Drag (Suture tool, S) | Press at the needle entry, release at the exit (a curved needle shows the bite): the thread drops in with the first throw of a surgeon's knot, loose |
+| Drag the thread's end (ring) or its knot, away from the wound | **Tighten**: every mm you pull draws a mm of thread through the knot and shortens the loop by a mm (1:1), after the slack is taken up. Move back and it opens again. A gauge round the knot shows the tension, where the edges met (green tick) and the breaking strength (red tick) |
+| Let go | **The knot is tied off** at that tension (square), the tails trimmed. Drag the knot again to pull it tighter: it eases back only to the tension already tied |
+| Tap a suture (Suture tool) | Select it (to finish its knot, or cut it); its thread becomes the one for new sutures |
 | Del (or X, or "Cut") | Cut the selected suture out; Z ties it again |
 | T | Cycle the suture labels: smart / all / none |
 | Drag (Undermine tool, U) | Paint where the skin is freed from the tissue below (shaded darker) |
@@ -183,13 +184,13 @@ skin again.
 | Drag (Excise tool, E) | Tip to tip: a fusiform excision (shape in the panel), cut and removed on release |
 | Tap (Excise tool) | Remove the piece of skin under the finger, if incisions have cut it free all round |
 | Drag (Flap tool, F) | From a lesion outward: designs the excision and a local flap in that direction (previewed), then cuts, removes and undermines on release (or draws it with the marker: "Plan with the marker") |
-| "Tie key sutures" (Flap section) | Tie the last flap's key sutures: they pull it into place |
+| "Tie key sutures" (Flap section) | Lay the last flap's key sutures as loose first throws; tighten and tie each with the Suture tool |
 | Drag (Pen, M) | Plan: draw on the skin with a surgical marker (no effect on the skin). Markings are kept in tissue coordinates, so they stretch and move with the skin; where an incision crosses one it ends on each lip, and nothing is drawn across an open wound or an excised hole |
 | Drag (Line I, Rectangle B, Circle O) | Plan: a straight line; a rectangle corner to corner; a circle from its centre. Panel: colour, solid / dashed / dotted, Snap (lines click to 15° steps) |
 | Drag (Ruler, D) | Plan: measure a distance, with mm ticks. The length shows while you drag; with View → Measurements the labels stay, giving the length as drawn and what it measures now once the skin has moved ("30.0 mm → 31.5 now") |
 | Drag, then drag again (Angle, A) | Plan: the first arm out of the corner, then the second arm (start anywhere). The angle shows while you drag (kept with View → Measurements, as drawn and now: "60° → 65° now"); Esc cancels a half-made angle |
 | Tap or rub (Erase) | Plan: erase the markings touched (undo brings them back) |
-| Z | Undo the last incision, suture, undermining stroke, lesion, excision, flap or marking |
+| Z | Undo the last incision, suture, pull, undermining stroke, lesion, excision, flap or marking |
 | Esc / ? | Close panels and deselect / keyboard shortcuts |
 | H | Next colour map: plain / tension (max principal) / von Mises / area change / squeezing (min principal) / excess skin |
 | W / R | Wireframe on/off / reset the deformation (incisions and sutures stay) |
@@ -198,9 +199,46 @@ Incisions are stored in rest (tissue) coordinates, so you can cut skin that is
 being pulled. They stay one element away from the pinned outer border, and a
 stroke starting within ~2 mm of an existing cut snaps onto it, so flap limbs join cleanly.
 
-Knot tightness is relative to the two bites (entry and exit distances from the
-incision): at 0% the thread is exactly their sum, so the edges just meet; +20%
-ties it 20% shorter, squeezing the tissue in the loop; negative leaves it loose.
+### Stitching by hand (M11)
+
+A stitch is placed, tightened by hand and tied off: **place** (needle in,
+needle out), **tighten** (pull the thread), **let go** (the knot is tied).
+The step tracker in the Suture panel shows where the selected stitch is.
+
+- **Place.** The thread drops in with the first throw of a surgeon's knot (a
+  double throw) lying loose: no tension, the wound still gapes.
+- **Tighten.** Pulling the thread's end draws thread through the first
+  throw: every mm the finger moves away from the knot (measured on the skin,
+  whatever the zoom) is a mm of thread, and the loop shortens by as much
+  (1:1; a 1:2 pulley felt too slow): the slack goes first, then the gap
+  closes at about the finger's speed. The tension is whatever the skin
+  resists with: small while the edges come together, then rising quickly
+  once they meet and the tissue in the loop is squeezed (in the default
+  wound, 0.5, 1 and 1.5 mm past closure give about 1.3, 2.1 and 4.2 N; a 4-0
+  thread snaps at 5.9 N). While you hold the thread, moving back gives
+  thread back and the wound opens again.
+- **Let go.** The knot is tied off at the tension reached (the two locking
+  throws, square) and the tails are trimmed to short ears. The solver keeps
+  the loop as short as the pull drew it (a one-way ratchet: it can shorten,
+  never lengthen). Take hold of the knot again to pull it tighter: easing off
+  then only goes back down to the tension already tied. Z takes a pull back
+  (the first one unties the knot to its loose first throw).
+- Untied (loose) stitches have an amber ring round the knot; the scenarios'
+  sutures grade asks for every knot to be tied.
+
+The thread is a simulated rope (position-based dynamics: particles with
+distance, bending and ground constraints, solver/rope.hpp). It is drawn over
+the skin with a shadow that grows with its height, so a lifted tail shows. It
+only follows the mechanics (needle holes, slack, thread drawn through the knot)
+and never pushes on the skin, so the skin's mechanics stay exactly those of the
+suture model below. Phones give a tick every 0.5 N and a tap when the edges
+meet.
+
+Scripted demos, scenario probes and older code still tie finished knots at a
+given **knot tightness**, relative to the two bites (entry and exit distances
+from the incision): at 0% the thread is exactly their sum, so the edges just
+meet; +20% ties it 20% shorter, squeezing the tissue in the loop; negative
+leaves it loose. Pulling by hand stores its result the same way.
 Each bite pulls on a strip of dermis from the needle hole to the wound edge
 ("Bite strip width", default 2 mm), not on a single point, so the stress around
 the needle holes is finite and settles as the mesh is refined.
@@ -290,9 +328,9 @@ blue), their incisions (red), their uncut bases (dashed green: what they stay
 attached by) and the key sutures (dotted blue). On release the incisions are
 cut, the defect's skin is removed and the flaps, the defect and a margin
 around them are undermined, all as one undo step. Prestressed skin retracts,
-so the defect opens. "Tie key sutures" then ties the design's key sutures
-(thread and tightness from the Suture panel), pulling the flaps into place.
-Close the rest with the Suture tool.
+so the defect opens. "Tie key sutures" then lays the design's key sutures as
+loose first throws (thread from the Suture panel); tighten and tie each one
+with the Suture tool to pull the flaps into place, then close the rest.
 
 Each flap has a teaching card ("About this flap"): how the skin moves, where
 it is used, how it is drawn and what to watch for. "Plan with the marker"
@@ -378,6 +416,11 @@ for 'Tie key sutures') or a flap is raised, and when a suture snaps its two
 ends whip back, sparks fly and the view shakes briefly. Drawn in 2D over the
 view but pinned to the skin, so they stay put when you pan or zoom
 (`game/fx/feedback.gd`). `--demo-fx` fires them all for a screenshot.
+`--demo-stitch [--stitch-stage 0..5]` ties a stitch with the real gestures
+(placed, pulling, eased back, let go: tied, pulled tighter; 5: fiddled with
+grab after grab, then cut, printing the frame times) and prints each step; add
+`--frames 420 --screenshot out.png` to capture the end (desktop window size,
+e.g. `--resolution 1600x1000`).
 
 **Bleeding** (View, on by default): blood pools in the open wound bed over
 about 15 s; it is bright when fresh and darkens over the half minute after
@@ -421,6 +464,16 @@ the mesh). SkinSheet now keeps those answers until the skin changes
 rest: ~1.6 ms per frame (desktop: 98 -> 240 fps). `--bench` also prints a
 per-section breakdown (`Prof` in game/prof.gd) and waits for the skin to
 come to rest (`--bench-frames N`).
+
+While something moves the skin (forceps, a thread being pulled), the solver
+runs up to 5 Newton iterations per frame, and they are most of the frame.
+Each iteration factorizes the Newton matrix (an LDL^T factorization). Half of
+that work was the symbolic analysis, which depends only on which entries are
+nonzero, so it is now kept and redone only when that pattern changes (re-mesh,
+sutures, contact pairs). In the default sheet: 6.0 -> 3.8 ms per iteration.
+Also, a solve that stops making progress (the residual force not down by a
+tenth in 60 iterations) is declared stalled and stops, instead of costing
+every frame until the next change.
 
 ## Scenarios (teaching cases)
 

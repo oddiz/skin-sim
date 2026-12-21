@@ -119,9 +119,9 @@ public:
     // mechanical slack of a loose throw is ~1-3 mm, which hardly shows.
     static constexpr double kSlackShown = 2.0;
     static constexpr double kKnotAt = 0.35;      // knot position along the loop, from the entry
-    static constexpr double kShortTail = 8.0;    // mm
-    static constexpr double kLongTail = 22.0;    // mm, before any thread is drawn through
-    static constexpr double kMaxLongTail = 70.0; // mm
+    static constexpr double kShortTail = 4.0;    // mm
+    static constexpr double kLongTail = 10.0;    // mm, before any thread is drawn through
+    static constexpr double kMaxLongTail = 30.0; // mm
     static constexpr double kEar = 3.0;          // trimmed tails, mm
 
     SutureThread(const Input& in, const RopeParams& params = RopeParams{});
@@ -134,7 +134,7 @@ public:
     std::vector<Eigen::Vector3d> tails() const;
     Eigen::Vector3d knot() const { return rope_.position(knot_); }
     Eigen::Vector3d tail_end() const { return rope_.position(long_.back()); }
-    double long_tail_length() const;  // its current rest length, mm
+    double long_tail_length() const;  // its current rest length, mm (while held: knot to finger)
     const Rope& rope() const { return rope_; }
 
 private:

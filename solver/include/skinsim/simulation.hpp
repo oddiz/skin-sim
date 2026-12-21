@@ -26,10 +26,12 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <vector>
 
 #include <Eigen/Core>
+#include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 
 #include "skinsim/contact.hpp"
@@ -217,13 +219,27 @@ public:
     int add_loose_suture(const MaterialPoint& a, const MaterialPoint& b, int thread = 0);
     // Undo a suture's knot back to that loose first throw (same needle holes).
     bool make_suture_loose(int id);
-    // The hand pulls the thread with this tension (N; 0 = let go). The thread
+    // The hand holds the thread and pulls with this tension (N). The thread
     // slides through the knot, so the loop closes with twice that force (it
-    // crosses the wound twice) until the skin resists as hard. The knot never
-    // slips back: letting go keeps the loop as short as the pull made it
-    // (a ratchet). Refused (false) once the second throw is laid. A pull
-    // beyond the thread's strength snaps it at once (if snapping is on).
+    // crosses the wound twice) until the skin resists as hard. While held,
+    // the tension follows the hand both ways, down to what the knot held
+    // when the grab began. A pull beyond the thread's strength snaps it at
+    // once (if snapping is on).
     bool set_suture_pull(int id, double tension);
+    // The hand lets go: the knot holds the loop as short as the pull drew
+    // it (a ratchet: it never slips back), so the tension stays.
+    bool release_suture_pull(int id);
+    // The hand holds the thread and has drawn `mm` of it through the knot
+    // since it took hold (the app's gesture: the finger's travel, in mm on
+    // the skin). The loop shortens by as much, 1:1 (the user's choice: a
+    // 1:2 pulley, half, felt too slow): the slack goes first, then the gap
+    // closes at about the hand's speed, and the tension is whatever the skin
+    // resists with. Giving thread back (less mm) lengthens the loop again, but never
+    // past what it was when the hand took hold. Let go: release_suture_pull.
+    bool set_suture_drawn(int id, double mm);
+    // Let go and lay the remaining throws, alternating: a locked square knot.
+    // A locked knot can still be pulled tighter (and let go again).
+    bool lock_suture(int id);
     // Lay the next throw (up to 3) to `side` (+1 or -1, the side of the wound
     // the thread was drawn over to). It stops any pull. Returns 0 if the knot
     // is square so far, 1 if this throw went to the same side as the one
@@ -383,6 +399,8 @@ private:
         std::vector<int> sides = {+1, -1, +1};  // side of each throw laid (size = throws)
         double pull = 0.0;         // the hand's tension, N
         double slid = 0.0;         // thread drawn through the knot so far, mm
+        double grab_L = -1.0;      // loop length when the hand took hold (-1 = not held)
+        double grab_slid = 0.0;    // slid then
     };
     Bite build_bite(const MaterialPoint& entry) const;
     void rebuild_suture(Suture& s) const;  // bites + rest length, after any change
@@ -397,9 +415,8 @@ private:
     double suture_energy(const Eigen::Vector2d& r, double L, double P = 0.0) const;
     Eigen::Vector2d suture_force(const Eigen::Vector2d& r, double L, double P = 0.0) const;      // dE/dr
     Eigen::Matrix2d suture_stiffness(const Eigen::Vector2d& r, double L, double P = 0.0) const;  // d2E/dr2
-    // The ratchet: shorten the loop of every pulled stitch to the length the
-    // pull has drawn it to (the knot holds it there). True if any changed.
-    bool ratchet_sutures();
+    // The ratchet: shorten a pulled stitch's loop to the length the pull has
+    // drawn it to (the knot holds it there).
     void ratchet(Suture& s);
     // Set the tied loop length L, by way of the tightness that gives it.
     void set_loop_length(Suture& s, double L) const;
@@ -488,6 +505,42 @@ private:
 
     bool converged_ = false;
     StepInfo last_info_;
+    // Something changed (a parameter, a grab, a suture...): there is a new
+    // equilibrium to find, and the watch on the solver's progress restarts.
+    void wake() {
+        converged_ = false;
+        stall_best_ = std::numeric_limits<double>::infinity();
+        stall_count_ = 0;
+    }
+    // Progress watch: the smallest residual seen since the last change, and
+    // the iterations since it last fell by a tenth. A solve that stops making
+    // progress (contact can make the energy kinked, so a line search keeps
+    // finding minute steps) is declared stalled instead of spending every
+    // frame on it.
+    double stall_best_ = std::numeric_limits<double>::infinity();
+    int stall_count_ = 0;
+
+    // The factorization of the Newton matrix, kept between iterations. An
+    // LDL^T factorization has two parts: the symbolic analysis (the fill-
+    // reducing ordering and where the factor's nonzeros go, from the
+    // matrix's sparsity pattern only) and the numeric part (the values).
+    // The pattern only changes when the mesh, the sutures or the contact
+    // pairs do, so the analysis is redone only then (it is half the cost).
+    // Copying a Simulation copies no cache: the copy starts afresh.
+    struct FactorCache {
+        Eigen::SimplicialLDLT<SparseMatrix> ldlt;
+        std::vector<SparseMatrix::StorageIndex> outer, inner;  // the pattern analysed
+        FactorCache() = default;
+        FactorCache(const FactorCache&) {}
+        FactorCache& operator=(const FactorCache&) {
+            outer.clear();
+            inner.clear();
+            return *this;
+        }
+        // Factorize A (compressed), re-analysing only if its pattern is new.
+        void factorize(const SparseMatrix& A);
+    };
+    FactorCache factor_;
 };
 
 }  // namespace skinsim

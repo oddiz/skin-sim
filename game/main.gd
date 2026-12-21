@@ -16,11 +16,15 @@ extends Node3D
 ##   CUT     a touch draws an incision (scalpel); the skin opens behind the
 ##           blade as it moves (cut in short pieces, one undo step).
 ##   SUTURE  press where the needle goes in, drag, release where it comes out:
-##           the thread is tied with the knot tightness set in the panel.
-##           Tap a suture to select it; the tightness slider then re-ties it,
-##           - / + (or the buttons floating next to it) loosen / tighten it,
-##           Del cuts it out (Z ties it again). T cycles the suture labels.
-##           A thread pulled beyond its knot-pull strength snaps.
+##           the thread is laid with the first throw of a surgeon's knot,
+##           loose. Drag the thread's end (its ring) away from the wound to
+##           pull it tight: the wound closes as the thread slides through the
+##           knot; move back and it eases off. Let go and the knot is tied
+##           off at that tension (square). Take hold of a tied knot again to
+##           pull it tighter (it eases back only to what it held). Tap a
+##           suture to select it; Del cuts it out (Z ties it again). T cycles
+##           the suture labels. A thread pulled beyond its knot-pull
+##           strength snaps.
 ##   UNDERMINE paint the areas where the skin is freed from the underlying
 ##           tissue (brush size in the panel); they are shaded darker.
 ##   EXCISE  drag from one tip of a fusiform (elliptical) excision to the
@@ -32,7 +36,7 @@ extends Node3D
 ##           drag's direction, previewed while dragging; on release it is
 ##           cut, the defect removed and the area undermined ("Plan with the
 ##           marker": drawn with the pen instead). "Tie key sutures" then
-##           pulls the flap into place.
+##           lays the key sutures loose, to tighten and lock by hand.
 ## On desktop, Shift + drag cuts whatever the Operate tool.
 ##
 ## Plan tools (markings: kept in rest (tissue) coordinates, so they stretch
@@ -59,6 +63,7 @@ extends Node3D
 ##
 ## Command-line options (everything after a lone "--" goes to the game):
 ##   --screenshot <path.png>   save a screenshot after a moment, then quit
+##     [--frames N]            after N frames (default 120)
 ##   --ui-scale <x>            size of the interface (default: the screen's
 ##                             pixel density, e.g. 3 on a phone)
 ##   --open <panel>            open tissue | view | help | sheet | sheet-full
@@ -86,6 +91,12 @@ extends Node3D
 ##   --demo-suture             cut, close with three sutures (3 mm bites, the
 ##                             middle one tied 30% tight), then pull the right
 ##                             side; heatmap on (for checks)
+##   --demo-stitch [--stitch-stage N]  a stitch tied by hand with the real
+##                             gestures: 0 placed (loose), 1 pulling (held),
+##                             2 eased back (held), 3 let go: tied, 4 taken
+##                             hold of again and pulled tighter (default),
+##                             5 then fiddled with, grab after grab, and cut
+##                             (frame times: --frames 2400); prints each step
 ##   --demo-m6                 prestressed skin: an incision across the RSTL
 ##                             gapes by itself; one side undermined; max
 ##                             principal stress heatmap (for checks)
@@ -139,6 +150,15 @@ const CUT_LIVE_MM := 1.0
 const TAP_PX := 10.0
 ## A tap within this many pixels of a suture's thread selects it.
 const PICK_PX := 14.0
+## Stitching by hand. A press this close to the selected stitch's thread end
+## (or its knot) takes hold of the thread.
+const HANDLE_PX := 34.0
+## The tension gauge's full scale, relative to the thread's strength (an
+## unbreakable thread: UNBREAKABLE_PULL_N).
+const PULL_OVER_STRENGTH := 1.25
+const UNBREAKABLE_PULL_N := 5.0
+## The thread's end is lifted this high off the skin while held (mm).
+const LIFT_MM := 5.0
 ## A second finger within this time (s) of the first, or before the first
 ## has moved this far (px), makes a two-finger navigation gesture.
 const NAV_WINDOW_S := 0.25
@@ -161,6 +181,12 @@ var _cut_pieces := 0                      # pieces cut in this stroke (one undo 
 var _suture_touch := -1                   # touch index placing a suture, -1 = none
 var _suture_start := Vector2.ZERO
 var _selected_suture := -1                # id, -1 = none
+var _pull_touch := -1                     # touch index holding a stitch's thread, -1 = none
+## The thread being held: id, knot (where it was at the press, world),
+## start_mm (finger to knot at the press), tightness and throws (before: for
+## undo), n (the thread's tension, N), ticks (haptic steps given).
+var _pull := {}
+var _edges_met := {}                      # suture id -> tension (N) when its wound edges met
 var _undermine_touch := -1                # touch index painting, -1 = none
 var _undermine_new := true                # next stamp starts a new stroke (undo step)
 var _last_paint_pos := Vector2.ZERO
@@ -199,7 +225,7 @@ var _mark_rest := PackedVector2Array()    # the stroke so far, rest coordinates
 var _mark_screen := PackedVector2Array()  # and on screen, while drawing
 var _mark_start := Vector2.ZERO
 var _pen_color := 0
-var _suture_buttons: HBoxContainer        # floating Loosen / Tighten / Cut next to the selected suture
+var _suture_buttons: HBoxContainer        # floating Cut button next to the selected suture
 var _lesion_touch := -1                   # touch index about to mark a lesion (on release)
 ## Touches on the skin: index -> position. The first one drives the tool;
 ## see _unhandled_input for how a second one becomes navigation.
@@ -279,11 +305,7 @@ func _ready() -> void:
 		for _f in 3:  # (the card measures itself over two frames)
 			await get_tree().process_frame
 		_frame_sheet())
-	panel.tightness_changed.connect(func(t: float):
-		if _selected_suture >= 0:
-			sheet.set_suture_tightness(_selected_suture, t))
 	panel.remove_suture_requested.connect(_cut_selected_suture)
-	panel.adjust_tightness_requested.connect(_adjust_selected_tightness)
 	panel.thread_changed.connect(func(size: int):
 		sheet.suture_thread = size
 		if _selected_suture >= 0:
@@ -330,6 +352,9 @@ func _ready() -> void:
 		_demo_mark()
 	if args.has("--demo-snap"):
 		_demo_snap()
+	if args.has("--demo-stitch"):
+		var ss := args.find("--stitch-stage")
+		_demo_stitch(int(args[ss + 1]) if ss != -1 and ss + 1 < args.size() else 4)
 	if args.has("--demo-flap"):
 		var t := args.find("--flap-type")
 		_demo_flap(int(args[t + 1]) if t != -1 and t + 1 < args.size() else 2)
@@ -525,6 +550,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_erase_mark_at(event.position)
 		elif event.index == _margin_touch:
 			_update_margin(event.position)
+		elif event.index == _pull_touch:
+			_move_pull(event.position)
 		elif event.index == _suture_touch:
 			overlay.suture_line = PackedVector2Array([_suture_start, event.position])
 			overlay.suture_line_ok = _on_skin(_suture_start) \
@@ -605,10 +632,6 @@ func _unhandled_input(event: InputEvent) -> void:
 				_frame_sheet()
 			KEY_Z:
 				_undo()
-			KEY_MINUS, KEY_KP_SUBTRACT:
-				_adjust_selected_tightness(-panel.TIGHTNESS_STEP)
-			KEY_EQUAL, KEY_PLUS, KEY_KP_ADD:
-				_adjust_selected_tightness(panel.TIGHTNESS_STEP)
 			KEY_DELETE, KEY_BACKSPACE, KEY_X:
 				_cut_selected_suture()
 			KEY_T:
@@ -673,6 +696,8 @@ func _cancel_action(index: int) -> void:
 	elif index == _suture_touch:
 		_suture_touch = -1
 		overlay.suture_line = PackedVector2Array()
+	elif index == _pull_touch:
+		_end_pull(true)
 	elif index == _undermine_touch:
 		_undermine_touch = -1
 		if not _undermine_new:
@@ -778,7 +803,9 @@ func _on_press(index: int, pos: Vector2) -> void:
 			_cut_tip_rest = Vector2(NAN, NAN)
 			_cut_pieces = 0
 	elif tool == Tool.SUTURE:
-		if _suture_touch == -1:
+		if _pull_touch == -1 and _suture_touch == -1 and _try_start_pull(index, pos):
+			pass  # took hold of the selected stitch's thread
+		elif _suture_touch == -1 and _pull_touch == -1:
 			_suture_touch = index
 			_suture_start = pos
 	elif tool == Tool.UNDERMINE:
@@ -831,6 +858,8 @@ func _on_release(index: int, pos: Vector2) -> void:
 		_commit_cut()
 	elif index == _suture_touch:
 		_commit_suture(pos)
+	elif index == _pull_touch:
+		_end_pull(false)
 	elif index == _excise_touch:
 		_commit_excision(pos)
 	elif index == _flap_touch:
@@ -932,15 +961,155 @@ func _commit_suture(end: Vector2) -> void:
 		var pick_mm := PICK_PX * camera.size / get_viewport().get_visible_rect().size.y
 		_select_suture(sheet.pick_suture(_screen_to_sheet_plane(end), pick_mm))
 		return
-	var id := sheet.suture(_screen_to_sheet_plane(_suture_start), _screen_to_sheet_plane(end),
-		panel.tightness)
+	var id := sheet.stitch(_screen_to_sheet_plane(_suture_start), _screen_to_sheet_plane(end))
 	if id >= 0:
 		_history.append({"kind": "suture", "id": id})
 		_select_suture(id)
-		fx.tie_pulse((_screen_to_sheet_plane(_suture_start) + _screen_to_sheet_plane(end)) * 0.5)
-		_status = "Suture tied (%+.0f%%)." % (panel.tightness * 100.0)
+		_status = "Surgeon's throw laid, loose. Drag the thread's end away from the wound to tighten it."
 	else:
 		_status = "No suture: the needle must go in and come out on skin."
+
+
+# ---------------------------------------------------------------------------
+# Stitching by hand: pulling the thread tight
+# ---------------------------------------------------------------------------
+# The selected stitch's thread is taken by pressing on its end (the ring) or
+# its knot. While held, every mm the finger moves away from the knot (on
+# the skin, past where it pressed) draws a mm of thread through the knot.
+# The loop shortens by as much (1:1): the slack goes first, then the gap
+# closes at about the finger's speed, and the tension is whatever the skin resists with. Moving back
+# gives thread back and the wound opens again, but only down to what the
+# knot held when the grab began: the first grab can ease right off, a later
+# one only back to the tension already tied. Letting go after pulling ties the knot
+# off (the two locking throws, square) at the tension reached; a tied knot
+# can be taken hold of again to pull it tighter.
+
+## The drawn thread of a suture (SkinSheet.get_threads entry), or {}.
+func _thread_of(id: int) -> Dictionary:
+	for t in sheet.get_threads():
+		if t.id == id:
+			return t
+	return {}
+
+
+func _suture_of(id: int) -> Dictionary:
+	for su in sheet.get_suture_info():
+		if su.id == id:
+			return su
+	return {}
+
+
+## The strongest pull the hand can give this thread, N.
+func _max_pull(su: Dictionary) -> float:
+	return PULL_OVER_STRENGTH * su.strength_n if su.strength_n > 0.0 else UNBREAKABLE_PULL_N
+
+
+## A press on the selected stitch's thread end or knot takes hold of the
+## thread. False if the press is elsewhere.
+func _try_start_pull(index: int, pos: Vector2) -> bool:
+	var su := _selected_info()
+	if su.is_empty():
+		return false
+	var th := _thread_of(su.id)
+	if th.is_empty():
+		return false
+	var knot := camera.unproject_position(th.knot)
+	if pos.distance_to(camera.unproject_position(th.tail_end)) > HANDLE_PX and pos.distance_to(knot) > HANDLE_PX:
+		return false
+	_pull_touch = index
+	# Measured on the skin (mm) from where the knot was when the hand took
+	# hold, so the gearing is the same at any zoom (1:1).
+	var k0: Vector3 = th.knot
+	k0.y = 0.0
+	_pull = {"id": su.id, "knot": k0, "start_mm": _screen_to_sheet_plane(pos).distance_to(k0),
+		"tightness": su.tightness, "throws": su.throws, "n": 0.0, "ticks": 0}
+	_move_pull(pos)
+	return true
+
+
+func _move_pull(pos: Vector2) -> void:
+	var id: int = _pull.id
+	var su := _suture_of(id)
+	if su.is_empty():  # it snapped
+		_end_pull(true)
+		return
+	var finger := _screen_to_sheet_plane(pos)
+	sheet.set_thread_hold(id, finger, LIFT_MM)
+	var drawn := maxf(0.0, finger.distance_to(_pull.knot) - _pull.start_mm)
+	sheet.set_suture_drawn(id, drawn)
+	var n: float = su.tension_n  # (a frame behind: the skin answers as it settles)
+	_pull.n = n
+	# A tick in the hand for every half newton (either way).
+	var ticks := int(n / 0.5)
+	if ticks != _pull.ticks:
+		_haptic(8)
+	_pull.ticks = ticks
+	# The moment the wound edges meet: worth feeling, and marked on the gauge.
+	if not _edges_met.has(id) and su.lip_gap_mm >= 0.0 and su.lip_gap_mm < 0.2:
+		_edges_met[id] = maxf(n, su.tension_n)
+		_haptic(35)
+
+
+## The finger lets go of the thread (cancelled: it became a two-finger
+## gesture; the grab is taken back).
+func _end_pull(cancelled: bool) -> void:
+	var id: int = _pull.get("id", -1)
+	var before: float = _pull.get("tightness", 0.0)
+	var throws_before: int = _pull.get("throws", 1)
+	_pull_touch = -1
+	_pull = {}
+	if id < 0:
+		return
+	sheet.release_thread_hold(id)
+	if _suture_of(id).is_empty():
+		return  # snapped (the toast says so)
+	if cancelled:
+		sheet.set_suture_pull(id, 0.0)
+		sheet.release_suture_pull(id)
+		sheet.set_suture_tightness(id, before)
+		return
+	sheet.release_suture_pull(id)  # the knot keeps what the pull gained
+	var su := _suture_of(id)
+	if su.tightness <= before + 1e-6:
+		return  # let go without pulling: nothing changed
+	_history.append({"kind": "suture_pull", "id": id, "tightness": before, "throws": throws_before})
+	var th := _thread_of(id)
+	var at: Vector3 = th.knot if not th.is_empty() else (su.a + su.b) * 0.5
+	if su.throws < 3:
+		sheet.lock_suture(id)  # tied off: the two locking throws, square
+		fx.tie_pulse(at)
+		_haptic(25)
+		_status = "Knot tied at %.2f N. Take hold of the knot again to pull it tighter." % su.tension_n
+	else:
+		fx.tie_pulse(at, 0.0, Color(0.6, 0.85, 1.0))
+		_status = "Pulled tighter: %.2f N." % su.tension_n
+
+
+## What the overlay needs to draw the selected stitch's handle and tension
+## gauge; {} when there is none.
+func _stitch_ui(su: Dictionary) -> Dictionary:
+	if su.is_empty():
+		return {}
+	var holding: bool = _pull_touch != -1 and _pull.get("id", -1) == su.id
+	return {"id": su.id, "tied": su.throws >= 3, "holding": holding,
+		"n": _pull.get("n", 0.0) if holding else 0.0,
+		"max_n": _max_pull(su), "strength": su.strength_n, "tension": su.tension_n,
+		"gap": su.lip_gap_mm, "loop_kpa": su.loop_stress_kpa, "met": _edges_met.get(su.id, -1.0)}
+
+
+## A short buzz on phones (and in browsers that allow it); nothing on desktop.
+func _haptic(ms: int) -> void:
+	Input.vibrate_handheld(ms)
+
+
+## Scripts (demos, checks): a finished knot at once, as tied by an expert,
+## with the old knot tightness (0 = the edges just meet). Sheet mm.
+func _tie_finished(entry: Vector2, exit: Vector2, tightness: float) -> int:
+	var id := sheet.suture(sheet.to_global(Vector3(entry.x, 0, -entry.y)),
+		sheet.to_global(Vector3(exit.x, 0, -exit.y)), tightness)
+	if id >= 0:
+		_history.append({"kind": "suture", "id": id})
+	return id
 
 
 func _select_suture(id: int) -> void:
@@ -949,22 +1118,10 @@ func _select_suture(id: int) -> void:
 	if id >= 0:
 		for su in sheet.get_suture_info():
 			if su.id == id:
-				# Like the tightness, the selected suture's thread becomes the
-				# one for new sutures too: what the panel shows is what you get.
-				panel.show_suture_tightness(su.tightness)
+				# The selected suture's thread becomes the one for new
+				# sutures too: what the panel shows is what you get.
 				sheet.suture_thread = su.thread
 				panel.show_thread(su.thread)
-
-
-## Re-tie the selected suture looser (delta < 0) or tighter (delta > 0).
-func _adjust_selected_tightness(delta: float) -> void:
-	if _selected_suture < 0:
-		_status = "Select a suture first (tap it with the Suture tool)."
-		return
-	var t := clampf(panel.tightness + delta, -0.5, 0.6)
-	panel.show_suture_tightness(t)
-	sheet.set_suture_tightness(_selected_suture, t)
-	_status = "Suture #%d re-tied at %+.0f%%." % [_selected_suture, t * 100.0]
 
 
 ## Cut the selected suture out (undo ties it again).
@@ -986,14 +1143,15 @@ func _on_suture_snapped(id: int, a: Vector3, b: Vector3, tension_n: float, threa
 		id, thread, tension_n, SkinSheet.thread_strength(thread)]
 	if id == _selected_suture:
 		_select_suture(-1)
+	_haptic(120)
 
 
-## Small Loosen / Tighten / Cut buttons that float next to the selected
-## suture, so it can be adjusted without going to the panel (handy on touch).
+## A small Cut button that floats next to the selected suture, so it can be
+## cut out without going to the panel (handy on touch).
 func _build_suture_buttons() -> void:
 	_suture_buttons = HBoxContainer.new()
 	_suture_buttons.add_theme_constant_override("separation", 4)
-	for spec in [["−", "Loosen [-]", -1], ["+", "Tighten [+]", 1], ["", "Cut the suture [Del]", 0]]:
+	for spec in [["", "Cut the suture [Del]", 0]]:
 		var b := Button.new()
 		b.text = spec[0]
 		b.tooltip_text = spec[1]
@@ -1004,19 +1162,16 @@ func _build_suture_buttons() -> void:
 			b.icon = Style.icon("scissors")
 			b.expand_icon = true
 			b.add_theme_constant_override("icon_max_width", 20)
-		var step: int = spec[2]
-		if step == 0:
-			b.pressed.connect(_cut_selected_suture)
-		else:
-			b.pressed.connect(func(): _adjust_selected_tightness(step * panel.TIGHTNESS_STEP))
+		b.pressed.connect(_cut_selected_suture)
 		_suture_buttons.add_child(b)
 	_suture_buttons.visible = false
 	ui.add_child(_suture_buttons)  # inside the UI: it gets the app's look
 
 
 func _place_suture_buttons(su: Dictionary) -> void:
-	_suture_buttons.visible = not su.is_empty()
-	if su.is_empty():
+	# Not while the thread is held (the gauge owns that space).
+	_suture_buttons.visible = not su.is_empty() and _pull_touch == -1
+	if not _suture_buttons.visible:
 		return
 	var a := camera.unproject_position(su.a)
 	var b := camera.unproject_position(su.b)
@@ -1263,6 +1418,17 @@ func _undo() -> void:
 		if last.with_cut:
 			sheet.undo_cut()
 		_status = "Excision undone."
+	elif last.kind == "suture_pull":
+		if not sheet.set_suture_tightness(last.id, last.tightness):
+			_undo()  # it snapped or was cut since: undo the step before
+			return
+		# Untie the locking throws laid when it was let go (none if it was
+		# already tied then).
+		while _suture_of(last.id).get("throws", 0) > last.throws:
+			if not sheet.unthrow_suture(last.id):
+				break
+		_select_suture(last.id)
+		_status = "Pull undone: the knot is as loose as before."
 	elif last.kind == "suture_cut":
 		if sheet.restore_suture(last.id):
 			_select_suture(last.id)
@@ -1308,6 +1474,7 @@ func _process(delta: float) -> void:
 	var s: Dictionary = sheet.get_step_info()
 	Prof.begin("sutures panel")
 	var selected := _selected_info()
+	overlay.stitch = _stitch_ui(selected)
 	panel.show_selected_suture(selected)
 	_place_suture_buttons(selected)
 	Prof.end("sutures panel")
@@ -1390,8 +1557,14 @@ func _hint(selected: Dictionary, lesions: Array) -> String:
 		Tool.CUT:
 			return "Draw an incision: the skin opens behind the blade as you go."
 		Tool.SUTURE:
+			if _pull_touch != -1:
+				if not selected.is_empty() and selected.throws >= 3:
+					return "Pull further to tighten; it eases back only to the tension already tied. Let go to keep it."
+				return "Pull away to tighten, move back to ease off. Let go to tie the knot at this tension."
 			if not selected.is_empty():
-				return "Suture #%d selected: − / + to re-tie it, scissors to cut it. Tap elsewhere to deselect." % selected.id
+				if int(selected.throws) < 3:
+					return "Drag the thread's end (ring) or its knot away from the wound to tighten; let go to tie the knot."
+				return "Stitch #%d: knot tied. Drag its knot to pull tighter; scissors cut it out; tap elsewhere to deselect." % selected.id
 			if sheet.get_cut_count() == 0 and sheet.get_flap_count() == 0:
 				return "Make an incision first (Cut tool), then suture it here."
 			return "Press at the needle entry, drag across the wound, lift at the exit."
@@ -1409,7 +1582,7 @@ func _hint(selected: Dictionary, lesions: Array) -> String:
 			if lesions.is_empty():
 				return "Mark a lesion first (Plan → Lesion), then drag outward from it."
 			if sheet.get_flap_count() > 0:
-				return "Flap raised: 'Tie key sutures' pulls it in, then close the gaps with the Suture tool."
+				return "Flap raised: 'Tie key sutures' lays its key sutures; tighten and tie each one with the Suture tool."
 			if sheet.flap_type == 4:
 				return "A-T: drag from the lesion towards the line the T's bar should lie in."
 			return "Drag from the lesion outward, towards where the flap should come from."
@@ -1698,15 +1871,7 @@ func _demo_suture() -> void:
 	await get_tree().process_frame
 	_set_tool(Tool.SUTURE)
 	for y in [-8.0, 0.0, 8.0]:
-		# The slider re-ties the *selected* suture: deselect first, so it only
-		# sets the tightness for the next one.
-		_select_suture(-1)
-		panel.set_tightness(0.3 if y == 0.0 else 0.0)
-		_touch(0, Vector2(-3, y), true)
-		_drag(0, Vector2(3, y))
-		_touch(0, Vector2(3, y), false)
-		# Injected events are queued and handled on the next frame: wait, so
-		# they are handled with this tool and this tightness.
+		_tie_finished(Vector2(-3, y), Vector2(3, y), 0.3 if y == 0.0 else 0.0)
 		await get_tree().process_frame
 	_set_tool(Tool.GRAB)
 	_touch(0, Vector2(8, 0), true)
@@ -1783,6 +1948,157 @@ func _demo_mark() -> void:
 	_drag(0, Vector2(20, -6))
 
 
+## A stitch tied by hand, with the same touch gestures a finger makes:
+## cut (the prestressed skin gapes), place a stitch across the middle,
+## pull its thread away from the wound, ease back, let go (the knot is
+## tied), then take hold of the knot and pull it tighter. Stops after
+## `stage` (0 placed, 1 pulling, 2 eased back, 3 let go: tied, 4 pulled
+## tighter) and prints each step.
+func _demo_stitch(stage: int) -> void:
+	await get_tree().process_frame
+	_set_tool(Tool.CUT)
+	_touch(0, Vector2(0, -15), true)
+	for k in range(1, 31):
+		_drag(0, Vector2(0, -15 + k))
+	_touch(0, Vector2(0, 15), false)
+	for _f in 40:  # let it gape
+		await get_tree().process_frame
+	_set_tool(Tool.SUTURE)
+	_touch(0, Vector2(-4, 0), true)
+	_drag(0, Vector2(4, 0))
+	_touch(0, Vector2(4, 0), false)
+	for _f in 40:  # the thread drops into place
+		await get_tree().process_frame
+	_print_stitch("placed")
+	if stage < 1 or _selected_suture < 0:
+		return
+	# Pull: from the thread's end, straight away from the knot, in mm on the
+	# skin (1:1: the slack plus the gap closes it).
+	var th := _thread_of(_selected_suture)
+	var knot := camera.unproject_position(th.knot)
+	var end := camera.unproject_position(th.tail_end)
+	var out := (end - knot).normalized()
+	var px_mm := _sheet_to_screen(Vector2(1, 0)).distance_to(_sheet_to_screen(Vector2.ZERO))
+	_touch_px(0, end, true)
+	var at := end
+	for k in range(1, 25):
+		at = end + out * px_mm * 0.25 * k  # 6 mm, in 0.25 mm steps
+		_drag_px(0, at)
+		await get_tree().process_frame
+	for _f in 40:
+		await get_tree().process_frame
+	_print_stitch("pulling (finger %.1f mm out)" % ((at - end).length() / px_mm))
+	if stage < 2:
+		return
+	# Ease back: the wound opens again (nothing is tied yet).
+	for k in range(1, 5):
+		at = end + out * px_mm * (6.0 - 0.25 * k)
+		_drag_px(0, at)
+		await get_tree().process_frame
+	for _f in 40:
+		await get_tree().process_frame
+	_print_stitch("eased back (finger %.1f mm out)" % ((at - end).length() / px_mm))
+	if stage < 3:
+		return
+	_touch_px(0, at, false)
+	for _f in 40:
+		await get_tree().process_frame
+	_print_stitch("let go")
+	if stage < 4:
+		return
+	# Take hold of the tied knot again and pull 1.5 mm further.
+	if _selected_suture < 0:
+		return
+	th = _thread_of(_selected_suture)
+	knot = camera.unproject_position(th.knot)
+	_touch_px(0, knot, true)
+	for k in range(1, 13):
+		at = knot + out * px_mm * 0.125 * k
+		_drag_px(0, at)
+		await get_tree().process_frame
+	for _f in 40:
+		await get_tree().process_frame
+	_print_stitch("held again, pulled 1.5 mm")
+	_touch_px(0, at, false)
+	for _f in 40:
+		await get_tree().process_frame
+	_print_stitch("let go again")
+	if stage < 5:
+		return
+	# Stage 5 (a performance check): fiddle with the knot for a while, grab
+	# after grab, then cut the stitch; the frame time must stay flat.
+	var fid := _selected_suture
+	for cycle in 12:
+		if _suture_of(fid).is_empty():
+			print("FIDDLE: the stitch is gone (snapped?)")
+			break
+		_select_suture(fid)
+		th = _thread_of(_selected_suture)
+		knot = camera.unproject_position(th.knot)
+		var t0 := Time.get_ticks_usec()
+		Prof.totals.clear()
+		var step_sum := 0.0
+		var thread_sum := 0.0
+		var proc_sum := 0.0
+		var its := 0
+		_touch_px(0, knot, true)
+		for k in 60:
+			# Out and back and round about, a little (any move away from the
+			# knot draws thread): the tension stays about where it was.
+			at = knot + out * px_mm * (0.1 * absf(sin(k * 0.3))) + out.orthogonal() * px_mm * 0.3 * sin(k * 0.2)
+			_drag_px(0, at)
+			await get_tree().process_frame
+			var fi: Dictionary = sheet.get_step_info()
+			step_sum += fi.step_ms
+			thread_sum += fi.threads_ms
+			its += fi.iterations
+			proc_sum += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
+		_touch_px(0, at, false)
+		for _f in 20:
+			await get_tree().process_frame
+		var top: Array = Prof.totals.keys()
+		top.sort_custom(func(x, y): return Prof.totals[x] > Prof.totals[y])
+		print("  held 60 frames: solver %.2f ms, threads %.3f ms, %.1f it, process %.2f ms /frame; %s" % [step_sum / 60.0,
+			thread_sum / 60.0, its / 60.0, proc_sum / 60.0,
+			", ".join(top.slice(0, 4).map(func(x): return "%s %.2f" % [x, Prof.totals[x] / 80000.0]))])
+		print("FIDDLE cycle %d: %.2f ms/frame, tension %.2f N" % [cycle,
+			(Time.get_ticks_usec() - t0) / 80000.0, _suture_of(fid).get("tension_n", -1.0)])
+	_select_suture(fid)
+	_cut_selected_suture()
+	for c in 3:
+		var t1 := Time.get_ticks_usec()
+		for _f in 60:
+			await get_tree().process_frame
+		var si: Dictionary = sheet.get_step_info()
+		print("AFTER CUT %d: %.2f ms/frame, step %.2f ms, %d it, %s, sutures %d" % [c, (Time.get_ticks_usec() - t1) / 60000.0,
+			si.step_ms, si.iterations, "at rest" if si.converged else "solving", sheet.get_suture_count()])
+
+
+func _print_stitch(what: String) -> void:
+	var su := _selected_info()
+	if su.is_empty():
+		print("STITCH %s: no stitch selected" % what)
+		return
+	print("STITCH %s: throws %d (%s), tension %.2f N, pull %.2f N, gap %.2f mm, slack %.2f mm, loop stress %+.0f kPa" % [
+		what, su.throws, "square" if su.square else "granny", su.tension_n, su.pull_n, su.lip_gap_mm,
+		su.slack_mm, su.loop_stress_kpa])
+
+
+func _touch_px(index: int, pos: Vector2, pressed: bool) -> void:
+	var touch := InputEventScreenTouch.new()
+	touch.index = index
+	touch.pressed = pressed
+	touch.position = pos
+	Input.parse_input_event(touch)
+
+
+func _drag_px(index: int, pos: Vector2) -> void:
+	var drag := InputEventScreenDrag.new()
+	drag.index = index
+	drag.position = pos
+	Input.parse_input_event(drag)
+
+
 ## Close an incision with three fine 6-0 sutures, then pull one side hard:
 ## the most loaded suture snaps first, then possibly the next (for checks).
 func _demo_snap() -> void:
@@ -1797,11 +2113,7 @@ func _demo_snap() -> void:
 	sheet.suture_thread = 6
 	panel.show_thread(6)
 	for y in [-8.0, 0.0, 8.0]:
-		_select_suture(-1)
-		panel.set_tightness(0.0)
-		_touch(0, Vector2(-3, y), true)
-		_drag(0, Vector2(3, y))
-		_touch(0, Vector2(3, y), false)
+		_tie_finished(Vector2(-3, y), Vector2(3, y), 0.0)
 		await get_tree().process_frame
 	_set_tool(Tool.GRAB)
 	sheet.max_pull_force = 20.0
@@ -1853,6 +2165,9 @@ func _save_screenshot_and_quit(path: String) -> void:
 	# --bench: let the skin come to rest first (--bench-frames N, default
 	# 600), then average the last 60 frames.
 	var frames := 120
+	var fr := args.find("--frames")  # a demo that takes longer (e.g. --demo-stitch: 400)
+	if fr != -1 and fr + 1 < args.size():
+		frames = int(args[fr + 1])
 	var bf := args.find("--bench-frames")
 	if args.has("--bench"):
 		frames = int(args[bf + 1]) if bf != -1 and bf + 1 < args.size() else 600
@@ -2005,7 +2320,7 @@ func _commit_flap(end: Vector2) -> void:
 	if result == 1:
 		_history.append({"kind": "flap"})
 		fx.big_pulse(a)
-		_status = "Flap raised and undermined. 'Tie key sutures' pulls it into place. " \
+		_status = "Flap raised and undermined. 'Tie key sutures' lays its key sutures, ready to tighten. " \
 			+ _lesion_summary()
 	elif result == 0:
 		_status = "No flap: start on the skin, and keep the design on the sheet."
@@ -2031,12 +2346,13 @@ func _plan_flap(a: Vector3, b: Vector3) -> void:
 	_status = "Flap planned on the skin: violet = cut, blue = key sutures. Cut along it, then excise the defect."
 
 
-## Tie the last flap's key sutures with the panel's thread and tightness.
+## Lay the last flap's key sutures (the panel's thread) as loose first
+## throws, for tightening and locking by hand with the Suture tool.
 func _tie_key_sutures() -> void:
 	if sheet.get_flap_count() == 0:
 		_status = "Make a flap first (Flap tool)."
 		return
-	var ids: Array = sheet.tie_key_sutures(panel.tightness)
+	var ids: Array = sheet.tie_key_sutures(0.0, true)
 	for id in ids:
 		_history.append({"kind": "suture", "id": id})
 	var k := 0
@@ -2044,7 +2360,11 @@ func _tie_key_sutures() -> void:
 		if ids.has(su.id):
 			fx.tie_pulse((su.a + su.b) * 0.5, 0.12 * k)
 			k += 1
-	_status = "%d key sutures tied (%d-0)." % [ids.size(), sheet.suture_thread]
+	_status = "%d key sutures laid (%d-0), loose: tighten and tie each with the Suture tool." % [
+		ids.size(), sheet.suture_thread]
+	_set_tool(Tool.SUTURE)
+	if not ids.is_empty():
+		_select_suture(ids[0])
 
 
 ## Pen: add the point under the finger to the stroke (rest coordinates, so
@@ -2352,14 +2672,10 @@ func _demo_excise() -> void:
 	for _frame in 30:
 		await get_tree().process_frame
 	_set_tool(Tool.SUTURE)
-	panel.set_tightness(0.0)
 	for x in [-8.0, -4.0, 0.0, 4.0, 8.0]:
-		_select_suture(-1)
 		# Needle 3 mm outside the (opened) defect edge on either side.
 		var hw := 6.0 * (1.0 - pow(absf(x) / 15.0, 2))
-		_touch(0, Vector2(x, hw + 3.0), true)
-		_drag(0, Vector2(x, -hw - 3.0))
-		_touch(0, Vector2(x, -hw - 3.0), false)
+		_tie_finished(Vector2(x, hw + 3.0), Vector2(x, -hw - 3.0), 0.0)
 		await get_tree().process_frame
 	_set_tool(Tool.GRAB)
 	_demo_map(4)
@@ -2383,13 +2699,9 @@ func _demo_wrinkle() -> void:
 	for _frame in 30:
 		await get_tree().process_frame
 	_set_tool(Tool.SUTURE)
-	panel.set_tightness(0.0)
 	for x in [-4.5, -1.5, 1.5, 4.5]:
-		_select_suture(-1)
 		var hw := 6.0 * (1.0 - pow(absf(x) / 7.5, 2))
-		_touch(0, Vector2(x, hw + 3.0), true)
-		_drag(0, Vector2(x, -hw - 3.0))
-		_touch(0, Vector2(x, -hw - 3.0), false)
+		_tie_finished(Vector2(x, hw + 3.0), Vector2(x, -hw - 3.0), 0.0)
 		await get_tree().process_frame
 	_set_tool(Tool.GRAB)
 	_demo_map(5)

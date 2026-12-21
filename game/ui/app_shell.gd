@@ -61,7 +61,6 @@ const SHORTCUTS := [
 	["Right / middle drag", "Move the view"],
 	["Home", "Fit the skin in the window"],
 	["Z", "Undo"],
-	["- / +", "Loosen / tighten the selected suture"],
 	["Del", "Cut the selected suture out"],
 	["T", "Suture labels: smart / all / none"],
 	["H", "Next colour map"],
