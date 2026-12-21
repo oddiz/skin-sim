@@ -91,8 +91,10 @@ public:
     int flap_count() const { return static_cast<int>(flaps_.size()); }
     const FlapDesign& flap(int i) const { return flaps_.at(i).design; }
     // Tie the design's key sutures (thread: USP size, see thread_strength).
-    // Returns the ids of those tied (an end no longer on skin is skipped).
-    std::vector<int> tie_key_sutures(int i, double tightness, int thread);
+    // loose: lay each as a loose first throw instead, for tightening by hand
+    // (Simulation::add_loose_suture). Returns the ids of those tied (an end
+    // no longer on skin is skipped).
+    std::vector<int> tie_key_sutures(int i, double tightness, int thread, bool loose = false);
     // Mean largest principal stress along the first flap's base (pedicle), MPa
     // (0 for island flaps, which have none):
     // how hard the closure pulls on the skin the flap hangs from.

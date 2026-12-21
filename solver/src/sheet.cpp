@@ -274,7 +274,7 @@ bool Sheet::undo_flap() {
     return true;
 }
 
-std::vector<int> Sheet::tie_key_sutures(int i, double tightness, int thread) {
+std::vector<int> Sheet::tie_key_sutures(int i, double tightness, int thread, bool loose) {
     std::vector<int> ids;
     if (i < 0 || i >= flap_count()) return ids;
     for (const auto& [entry, exit] : flaps_[i].design.key_sutures) {
@@ -286,7 +286,9 @@ std::vector<int> Sheet::tie_key_sutures(int i, double tightness, int thread) {
         r.tightness = tightness;
         r.thread = thread;
         const int id = sim_->restore_suture(r);
-        if (id >= 0) ids.push_back(id);
+        if (id < 0) continue;
+        if (loose) sim_->make_suture_loose(id);
+        ids.push_back(id);
     }
     return ids;
 }

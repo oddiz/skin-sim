@@ -13,7 +13,10 @@
 //        + sum over nodes       1/2 k A_i |x_i - X_i|^2          (tethers)
 //        + sum over grabs       psi(|p(x) - target|)             (fingers)
 //        + sum over sutures     1/2 k_s max(0, |a(x) - b(x)| - L)^2   (stitches tied to length L;
-//                                a, b = centres of the two bite strips)
+//                                a, b = centres of the two bite strips; while the
+//                                hand pulls the thread with tension P, the term
+//                                becomes 2P s + 1/2 k_s max(0, s - L - 2P/k_s)^2,
+//                                see "pulling a stitch tight" in simulation.cpp)
 //        + sum over lip contacts 1/2 k_c h l/2 max(0, -g(x))^2  (lips pressed together;
 //                                g = signed gap, < 0 where they overlap)
 //
@@ -74,6 +77,15 @@ struct SutureInfo {
     double tension = 0.0;      // in the thread itself: force / 2 (the loop crosses the wound twice), N
     double strength = 0.0;     // the thread's knot-pull breaking strength, N (0 = unbreakable)
     double load = 0.0;         // tension / strength: 1 = at breaking point (0 if unbreakable)
+    // The knot (see add_loose_suture): throws laid so far, 1 = the surgeon's
+    // first (double) throw, 3 = locked. square = every throw laid to the
+    // opposite side from the one before (false: a granny knot).
+    int throws = 3;
+    bool square = true;
+    double pull = 0.0;      // the hand's tension in the thread right now, N (0 = not pulled)
+    double lip_gap = -1.0;  // distance between the wound edges the two bites reach, mm (-1 = unknown)
+    double slack = 0.0;     // loop longer than the distance it spans, mm (0 = taut)
+    double slid = 0.0;      // thread drawn through the knot since the stitch was placed, mm
 };
 
 // A suture that snapped (SutureParams::can_break): reported once.
@@ -94,6 +106,8 @@ struct SutureRecord {
     Eigen::Vector2d rest_a, inside_a, rest_b, inside_b;
     double tightness = 0.0;
     int thread = 0;
+    std::vector<int> sides = {+1, -1, +1};  // the side each throw was laid to (size = throws)
+    double slid = 0.0;
 };
 
 // Contact between incision lips, as reported for drawing and readouts.
@@ -194,6 +208,29 @@ public:
     int add_suture(const MaterialPoint& a, const MaterialPoint& b, double tightness = 0.0, int thread = 0);
     // Re-tie an existing suture with a new tightness.
     bool set_suture_tightness(int id, double tightness);
+
+    // --- stitching by hand (M11) ---
+    // A stitch placed with the first throw of a surgeon's knot laid loosely:
+    // the loop is SutureParams::loose_slack x (bite a + bite b) longer than
+    // the distance it spans, so it carries no tension until pulled.
+    // add_suture() instead makes a finished (locked) knot at once.
+    int add_loose_suture(const MaterialPoint& a, const MaterialPoint& b, int thread = 0);
+    // Undo a suture's knot back to that loose first throw (same needle holes).
+    bool make_suture_loose(int id);
+    // The hand pulls the thread with this tension (N; 0 = let go). The thread
+    // slides through the knot, so the loop closes with twice that force (it
+    // crosses the wound twice) until the skin resists as hard. The knot never
+    // slips back: letting go keeps the loop as short as the pull made it
+    // (a ratchet). Refused (false) once the second throw is laid. A pull
+    // beyond the thread's strength snaps it at once (if snapping is on).
+    bool set_suture_pull(int id, double tension);
+    // Lay the next throw (up to 3) to `side` (+1 or -1, the side of the wound
+    // the thread was drawn over to). It stops any pull. Returns 0 if the knot
+    // is square so far, 1 if this throw went to the same side as the one
+    // before (a granny knot), -1 if refused (no such suture, or locked).
+    int add_suture_throw(int id, int side);
+    // Take the last throw back (undo); the first throw stays. False if none.
+    bool remove_suture_throw(int id);
     // Swap a suture's thread for another size (same tightness, same bites).
     bool set_suture_thread(int id, int thread);
     // Snapshot of a suture, and tying it again from one (with its old id if
@@ -335,6 +372,7 @@ private:
         std::vector<double> weights;  // sum to 1: the strip's centre is sum w_i x_i
         double depth = 0.0;           // needle hole to wound edge, at rest, mm
         double centre_offset = 0.0;   // strip centre to wound edge, at rest, mm
+        MaterialPoint edge;           // the wound edge point W, on the needle's lip (triangle -1: none)
     };
     struct Suture {
         MaterialPoint a, b;        // needle entry and exit (the material points)
@@ -342,6 +380,9 @@ private:
         int thread = 0;            // USP size, 0 = unbreakable
         Bite bite_a, bite_b;       // derived from a, b and the mesh
         double rest_length = 0.0;  // derived from the bites and tightness
+        std::vector<int> sides = {+1, -1, +1};  // side of each throw laid (size = throws)
+        double pull = 0.0;         // the hand's tension, N
+        double slid = 0.0;         // thread drawn through the knot so far, mm
     };
     Bite build_bite(const MaterialPoint& entry) const;
     void rebuild_suture(Suture& s) const;  // bites + rest length, after any change
@@ -351,10 +392,19 @@ private:
     // Suture gap r = a(x) - b(x) is linear in x: r = sum_i c_i x_node_i,
     // with +weights of strip a and -weights of strip b.
     void suture_terms(const Suture& s, std::vector<int>& nodes, std::vector<double>& coeffs) const;
-    // The thread as a function of the gap vector r = a - b, tied to length L:
-    double suture_energy(const Eigen::Vector2d& r, double L) const;
-    Eigen::Vector2d suture_force(const Eigen::Vector2d& r, double L) const;      // dE/dr
-    Eigen::Matrix2d suture_stiffness(const Eigen::Vector2d& r, double L) const;  // d2E/dr2
+    // The thread as a function of the gap vector r = a - b, tied to length L
+    // and pulled by the hand with tension P (0 = not pulled):
+    double suture_energy(const Eigen::Vector2d& r, double L, double P = 0.0) const;
+    Eigen::Vector2d suture_force(const Eigen::Vector2d& r, double L, double P = 0.0) const;      // dE/dr
+    Eigen::Matrix2d suture_stiffness(const Eigen::Vector2d& r, double L, double P = 0.0) const;  // d2E/dr2
+    // The ratchet: shorten the loop of every pulled stitch to the length the
+    // pull has drawn it to (the knot holds it there). True if any changed.
+    bool ratchet_sutures();
+    void ratchet(Suture& s);
+    // Set the tied loop length L, by way of the tightness that gives it.
+    void set_loop_length(Suture& s, double L) const;
+    // Snap one suture now (it is removed and reported).
+    void snap_suture(int id);
     Eigen::Vector2d point_at(const MaterialPoint& p, const Eigen::VectorXd& x) const;
     bool valid(const MaterialPoint& p) const;
     void apply_pins();

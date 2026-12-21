@@ -107,6 +107,12 @@ struct SutureParams {
     // (see thread_strength). Off by default in the solver, so the tested
     // behaviour is unchanged; the app turns it on.
     bool can_break = false;
+
+    // A stitch placed by hand (Simulation::add_loose_suture) starts with its
+    // first throw laid loosely: the loop is this fraction of the two bites
+    // (needle hole to wound edge, summed) longer than the distance it spans,
+    // so it hangs visibly slack and pulls on nothing until tightened.
+    double loose_slack = 0.4;
 };
 
 // Breaking strength of a tied thread ("knot-pull tensile strength"), in N, by
