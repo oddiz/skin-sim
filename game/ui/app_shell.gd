@@ -863,6 +863,17 @@ func free_rect(beside_card := true) -> Rect2:
 	return Rect2(left, 0.0, maxf(right - left, 100.0), vp.y)
 
 
+## Where the camera frames the skin: the free area, minus the top bar that
+## floats over it in the wide layout (and as much at the bottom, so the skin
+## stays centred). A close fit then still keeps the bar clear of the skin.
+func frame_rect() -> Rect2:
+	var fr := free_rect()
+	if narrow:
+		return fr  # (the top bar is already outside it)
+	var bar := 12.0 + Style.TOUCH + 8.0
+	return fr.grow_individual(0.0, -bar, 0.0, -bar)
+
+
 # --- bottom sheet (phone) ----------------------------------------------------
 
 ## 0 = peek (the tool's name), 1 = half the screen, 2 = nearly all of it.

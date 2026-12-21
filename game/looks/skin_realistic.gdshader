@@ -33,8 +33,12 @@ uniform sampler2D cell_tex : hint_default_white, filter_linear_mipmap, repeat_en
 uniform float pore_mm = 0.45;       // spacing of pores
 uniform float pore_depth = 0.3;
 uniform float line_depth = 0.12;    // fine skin lines (the "crosshatch" of the surface)
-uniform float wrinkle_depth = 0.9;
-uniform float wrinkle_period = 1.6; // mm between dog-ear wrinkles
+// Puckered skin is drawn as a few broad, soft folds: tight, deep ripples
+// fan out round a tied suture (the squeeze direction turns about it) and
+// read as a ribbed pattern rather than a crease. Shading only: the solver's
+// compression is the same.
+uniform float wrinkle_depth = 0.5;
+uniform float wrinkle_period = 2.6; // mm between dog-ear wrinkles
 uniform float freckles = 0.25;
 uniform float sheen = 0.35;
 uniform float vignette = 0.22;      // darker towards the screen's edges, as under a theatre lamp
@@ -63,8 +67,10 @@ void fragment() {
 	float mid = texture(noise_tex, p / 14.0 + 0.37).r;
 	float small = texture(noise_tex, p / 3.5 + 0.71).r;
 	vec3 col = tone;
-	col = mix(col, melanin, 0.25 * smoothstep(0.35, 0.8, big * 0.6 + small * 0.4));
-	col = mix(col, haemoglobin, 0.18 * smoothstep(0.45, 0.85, mid));
+	// Broad, gentle shifts: mostly the large scale, with wide ramps, so the
+	// skin does not look marbled at working zoom.
+	col = mix(col, melanin, 0.2 * smoothstep(0.3, 0.85, big * 0.8 + small * 0.2));
+	col = mix(col, haemoglobin, 0.09 * smoothstep(0.35, 0.9, mid));
 	float fr = texture(cell_tex, p / 9.0 + 0.5).r;
 	col = mix(col, melanin * 0.85, freckles * (1.0 - smoothstep(0.03, 0.09, fr)) * smoothstep(0.45, 0.7, big));
 	col = mix(col, undermined_tone, 0.3 * undermined);
@@ -74,7 +80,7 @@ void fragment() {
 	float ph = wrinkle_phase(wrinkle_period);
 	float amt = wrinkle_amount();
 	float fold = 0.5 + 0.5 * cos(6.2831853 * ph);
-	col *= 1.0 - 0.18 * amt * fold;
+	col *= 1.0 - 0.10 * amt * fold;
 
 	// --- lesions (lesions.gdshaderinc): colour, relief, gloss ---
 	vec2 lgrad = vec2(0.0);
@@ -113,8 +119,9 @@ void fragment() {
 		float out_mm = max(dw.x, dw.y);           // > 0: under the drape
 		float aa = mm_per_px;
 		cloth_amt = smoothstep(-aa, aa, out_mm);
-		// The skin just inside the edge: a soft shadow cast by the cloth's thickness.
-		col *= mix(0.72, 1.0, smoothstep(0.0, 1.5, -out_mm));
+		// The skin just inside the edge: a narrow, low-contrast shadow cast by
+		// the cloth's thickness (strong or wide, it reads as a dark frame).
+		col *= mix(0.84, 1.0, smoothstep(0.0, 0.8, -out_mm));
 		vec2 t = p / thread_mm;
 		float over = step(0.5, fract(floor(t.x) * 0.5 + floor(t.y) * 0.5));
 		float weave = mix(sin(fract(t.x) * 3.14159), sin(fract(t.y) * 3.14159), over);

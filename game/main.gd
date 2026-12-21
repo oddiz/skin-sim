@@ -90,8 +90,6 @@ var panel: ContextPanel
 ## The teaching case being worked on (game/scenario.gd), or null.
 var scenario: Scenario
 
-## Empty space around the sheet, as a fraction of its size.
-const FRAME_MARGIN := 1.3
 ## A new point is added to the scalpel path once the finger has moved this
 ## many pixels: enough to follow curves, few enough to keep the path short.
 const CUT_SAMPLE_PX := 4.0
@@ -275,7 +273,6 @@ func _ready() -> void:
 	sheet.mesh_rebuilt.connect(_frame_sheet)
 	sheet.mesh_rebuilt.connect(func(): _history.clear())  # new geometry: nothing to undo
 	get_viewport().size_changed.connect(_frame_sheet)
-	_frame_sheet()
 
 	fx = Feedback.new()
 	fx.camera = camera
@@ -289,6 +286,7 @@ func _ready() -> void:
 	sheet.mesh_rebuilt.connect(_build_drape)  # the sheet's size may have changed
 
 	apply_look(int(Demos.arg("--look", "2")))  # default: Realistic
+	_frame_sheet()  # (after the look: it sets how closely the skin is framed)
 
 	var demos := Demos.new()
 	demos.main = self
@@ -1489,11 +1487,12 @@ func _sci(x: float) -> String:
 ## then slide the camera right so the sheet is centred in that free area.
 func _frame_sheet() -> void:
 	var vp := get_viewport().get_visible_rect().size
-	var fr := ui.free_rect()
+	var fr := ui.frame_rect()
 	var free_width := fr.size.x
 	# Fit both ways: the sheet's height in the free height, its width in the
 	# free width (camera.size is the height of the whole window, in mm).
-	camera.size = maxf(sheet.height * vp.y / fr.size.y, sheet.width * vp.y / free_width) * FRAME_MARGIN
+	var margin: float = look.frame_margin if look != null else 1.3
+	camera.size = maxf(sheet.height * vp.y / fr.size.y, sheet.width * vp.y / free_width) * margin
 	_fit_size = camera.size
 	var mm_per_px := camera.size / vp.y
 	# Put the sheet's centre (world 0, 0) in the middle of the free area:

@@ -54,6 +54,8 @@ var fxaa := false
 var bleed_scale := 0.0
 var relief_mm := 1.5               # how strongly dog-ears and lips are shaded
 var wall_width_mm := 0.8           # width of the cut face seen from above
+## The first view (and Home): the sheet fills the free area divided by this.
+var frame_margin := 1.3
 var sun_rotation := Vector3(-1.2217305, 0.3490659, 0.0)
 var sun_energy := 1.0
 var sun_color := Color.WHITE
@@ -167,6 +169,10 @@ func _realistic() -> void:
 	bed_material.set_shader_parameter("blood_color", Color(0.31, 0.06, 0.06))
 	drape_material = _shader_material("res://looks/drape.gdshader")
 	drape_on_skin = true
+	# The cloth glued over the sheet's margin already frames the skin: fit the
+	# sheet almost edge to edge, so the skin fills the view with a narrow
+	# border of drape round it.
+	frame_margin = 1.04
 	msaa = Viewport.MSAA_DISABLED
 	fxaa = true
 	relief_mm = 2.0

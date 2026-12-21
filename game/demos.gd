@@ -61,6 +61,7 @@ extends Node
 ##   --demo-excise             a 6 mm lesion, fusiform excision along the
 ##                             RSTL with a 2 mm margin, closed with five
 ##                             sutures; min principal stress heatmap
+##     [--plan-line]           plus a dashed violet planning line above it
 ##   --demo-wrinkle            a short, blunt ellipse (1.5:1, 90 degree tips)
 ##                             excised and closed: dog-ears at both ends;
 ##                             excess skin heatmap
@@ -630,6 +631,9 @@ func _excise() -> void:
 		_touch(0, c, false)
 		await _wait(1)
 	await _excise_and_close(15.0, [-8.0, -4.0, 0.0, 4.0, 8.0])
+	if flag("--plan-line"):  # (screenshots of the looks: incision, sutures, marker)
+		main._add_mark({"kind": "line", "rest": PackedVector2Array([Vector2(-22, 13), Vector2(22, 13)]),
+			"color": 0, "style": 1})
 	_map(4)
 	main.ui.refresh()
 
