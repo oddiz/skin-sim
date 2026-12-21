@@ -24,6 +24,10 @@ extends Control
 ##   | tools (scroll sideways) | undo|
 ##   +-------------------------------+
 ##
+## On touch screens the hand dock (hand_dock.gd: what fingers do, Pin,
+## Release, Undo) stands at one side of the skin, the side away from the
+## drawing hand; the skin is framed beside it.
+##
 ## The shell itself lets clicks through (mouse_filter IGNORE): only its
 ## cards and buttons catch them, so touching the skin reaches main.gd.
 
@@ -43,6 +47,13 @@ signal skin_type_changed(index: int)
 ## Something was cleared from the menu or a panel: "cuts", "sutures",
 ## "undermining", "lesions" or "markings" (main.gd trims its undo history).
 signal cleared(what: String)
+## Hand dock: what fingers do (main.gd's FingerMode), Pin the holds, the
+## dock moved to the other side (the skin is framed again), and the dock
+## dragged somewhere by its grip (only remembered: the view stays put).
+signal finger_mode_selected(mode: int)
+signal pin_requested
+signal dock_moved
+signal dock_dragged
 
 const MAPS := [
 	["Plain skin", "No colour map: just the skin and the wound."],
@@ -72,6 +83,8 @@ const SHORTCUTS := [
 ]
 ## Below this width (logical pixels) the phone layout is used.
 const NARROW_WIDTH := 820.0
+## Space between the hand dock and the edge of the skin area.
+const DOCK_GAP := 8.0
 const BAR_HEIGHT := 64.0
 ## Bottom sheet heights: peek (tool name only), half, full (fractions of the
 ## space above the tool bar; peek in pixels).
@@ -98,6 +111,16 @@ var show_suture_dots := false
 ## Labels on placed rulers and angles (off: only while drawing one).
 var show_measurements := false
 var _effects_switch: CheckButton
+## The hand dock (touch screens), and which side of the skin it stands on.
+var dock: HandDock
+var _dock_right := false
+var _dock_compact := -1
+## Dragged by its grip, the dock floats over the skin: its bottom centre (the
+## grip) as a fraction of the window, so it keeps its place when the window
+## changes size or turns. Against a side otherwise.
+var _dock_floating := false
+var _dock_float := Vector2.ZERO
+var _dock_grab := Vector2.ZERO          # grip point minus the press point
 ## Fitzpatrick skin type 0..5 (I-VI) for the Realistic look.
 var skin_type := 1
 var _skin_row: Control
@@ -174,6 +197,35 @@ func setup(p_sheet: SkinSheet) -> void:
 	add_child(scenario_card)
 	_build_stats()
 	_build_hint()
+	dock = HandDock.new()
+	add_child(dock)
+	dock.setup()
+	dock.show_tool(0)
+	dock.visible = false
+	dock.finger_mode_selected.connect(func(mode: int): finger_mode_selected.emit(mode))
+	dock.pin_requested.connect(func(): pin_requested.emit())
+	dock.release_requested.connect(func(): release_grabs_requested.emit())
+	dock.undo_requested.connect(func(): undo_requested.emit())
+	dock.side_toggled.connect(func():
+		# Floating, it goes back against the side opposite the one it is over.
+		var right := not _dock_right
+		if _dock_floating:
+			right = dock.position.x + 0.5 * dock.size.x < _skin_area().get_center().x
+		_dock_floating = false
+		set_dock_right(right)
+		dock_moved.emit())
+	dock.grip_pressed.connect(func(p: Vector2):
+		_dock_grab = _dock_anchor() - _to_local(p))
+	dock.grip_dragged.connect(func(p: Vector2):
+		_dock_floating = true
+		_dock_float = (_to_local(p) + _dock_grab) / get_viewport_rect().size
+		_place_dock())
+	dock.grip_released.connect(func():
+		if not _dock_floating:
+			return
+		_place_dock()
+		_dock_float = _dock_anchor() / get_viewport_rect().size  # where it was kept on screen
+		dock_dragged.emit())
 	get_viewport().size_changed.connect(_layout)
 	_layout()
 
@@ -626,11 +678,63 @@ func show_look(i: int) -> void:
 
 
 var _hooks_count := 0
+var _holds_count := 0
+
+
+## How many fingers hold the skin (Hold Skin): the dock's Pin and Release.
+func show_holds(n: int) -> void:
+	_holds_count = n
+	dock.show_grips(n, _hooks_count)
+
+
+## The hand dock on or off (main.gd: on touch screens, or once a touch or a
+## pen is seen).
+func show_dock(on: bool) -> void:
+	dock.visible = on
+	_layout()
+
+
+## Which side of the skin the dock stands on (away from the drawing hand).
+func set_dock_right(right: bool) -> void:
+	_dock_right = right
+	_layout()
+
+
+func dock_right() -> bool:
+	return _dock_right
+
+
+## Where the dock floats (its grip as a fraction of the window), or null when
+## it stands against a side; for main.gd's saved preferences.
+func dock_float() -> Variant:
+	return _dock_float if _dock_floating else null
+
+
+func set_dock_float(at: Variant) -> void:
+	_dock_floating = at is Vector2
+	if _dock_floating:
+		_dock_float = (at as Vector2).clamp(Vector2.ZERO, Vector2.ONE)
+	_layout()
+
+
+## The dock's grip point (its bottom centre), in this control's coordinates.
+func _dock_anchor() -> Vector2:
+	return dock.position + Vector2(0.5 * dock.size.x, dock.size.y)
+
+
+func _to_local(canvas_point: Vector2) -> Vector2:
+	return get_global_transform().affine_inverse() * canvas_point
+
+
+func show_finger_mode(mode: int) -> void:
+	dock.show_mode(mode)
 
 
 ## How many skin hooks hold the skin: the top-bar button shows while any do.
 func show_hooks(n: int) -> void:
 	_hooks_count = n
+	if dock != null:
+		dock.show_grips(_holds_count, n)
 	if n == _hooks_shown or _hooks_button == null:
 		return
 	_hooks_shown = n
@@ -669,6 +773,9 @@ func _build_help() -> void:
 	v.add_child(head)
 	v.add_child(Style.label("TOUCH", "SectionTitle"))
 	v.add_child(Style.label("One finger uses the tool. Two fingers move the view and pinch to zoom.", "Caption", true))
+	v.add_child(Style.label("PEN AND TOUCH", "SectionTitle"))
+	var pen := Style.label("The pen (or mouse) uses the tool. The hand dock beside the skin sets what fingers do: Tool (a finger uses the tool too), Move (one finger pans, two pan and zoom) or Hold (a finger holds the skin while it is down, for countertraction; Pin keeps it as a skin hook). While the pen cuts or places a stitch the view holds still. Hovering shows where the tool would go in. If the tablet ignores touch while the pen is near, hold the skin with skin hooks instead (Grab tool: hold still), then change tools. The arrows at the foot of the dock move it to the other side.", "Caption", true)
+	v.add_child(pen)
 	v.add_child(Style.label("KEYBOARD AND MOUSE", "SectionTitle"))
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -727,7 +834,7 @@ func toast(text: String, kind := "info") -> void:
 	if narrow:
 		# On a phone: wrap within the screen instead of running off it.
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		l.custom_minimum_size.x = get_viewport_rect().size.x - 64.0
+		l.custom_minimum_size.x = minf(get_viewport_rect().size.x - 64.0, free_rect().size.x - 32.0)
 		l.add_theme_font_size_override("font_size", 13)
 	card.add_child(l)
 	_toasts.add_child(card)
@@ -754,6 +861,7 @@ func set_stats(text: String) -> void:
 
 func set_undo_enabled(on: bool) -> void:
 	_undo.disabled = not on
+	dock.set_undo_enabled(on)
 
 
 func show_tool(tool: int) -> void:
@@ -766,6 +874,7 @@ func show_tool(tool: int) -> void:
 		_tool_buttons[i].visible = ContextPanel.TOOLS[i].plan == plan
 		_tool_buttons[i].set_pressed_no_signal(i == tool)
 	context.show_tool(tool)
+	dock.show_tool(tool)
 	if mode_changed:
 		_tool_scroll.scroll_horizontal = 0
 		_tool_scroll.scroll_vertical = 0
@@ -831,7 +940,7 @@ func close_overlays() -> bool:
 
 ## True if a screen point is over a part of the UI (not over the skin).
 func is_over_ui(p: Vector2) -> bool:
-	for c in [_rail, context, drawer, _view_card, _help_card, scenario_card]:
+	for c in [_rail, context, drawer, _view_card, _help_card, scenario_card, dock]:
 		if c.visible and c.get_global_rect().has_point(p):
 			return true
 	return _top.get_global_rect().has_point(p) and _over_top_button(p)
@@ -845,9 +954,21 @@ func _over_top_button(p: Vector2) -> bool:
 
 
 ## The part of the window where the skin is visible (not under the rail,
-## the panel, the bottom bar or the sheet), for framing the camera and
-## placing the legend.
+## the panel, the bottom bar, the sheet or the hand dock), for framing the
+## camera and placing the legend.
 func free_rect(beside_card := true) -> Rect2:
+	var r := _skin_area(beside_card)
+	if dock == null or not dock.visible or _dock_floating:
+		return r
+	var w := dock.get_combined_minimum_size().x + 2.0 * DOCK_GAP
+	if not _dock_right:
+		r.position.x += w
+	r.size.x = maxf(r.size.x - w, 80.0)
+	return r
+
+
+## free_rect without the hand dock (where the dock goes).
+func _skin_area(beside_card := true) -> Rect2:
 	var vp := get_viewport_rect().size
 	var card := beside_card and scenario_card != null and scenario_card.visible
 	if narrow:
@@ -1028,6 +1149,7 @@ func _process(delta: float) -> void:
 
 
 func _layout_overlays() -> void:
+	_place_dock()
 	# Hint pill and toasts: bottom centre of the skin area, sized to content.
 	var fr := free_rect()
 	var vp := get_viewport_rect().size
@@ -1039,7 +1161,7 @@ func _layout_overlays() -> void:
 	_toasts.visible = not covered
 	if narrow:
 		_hint_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		_hint_label.custom_minimum_size.x = minf(vp.x - 48.0, 520.0)
+		_hint_label.custom_minimum_size.x = minf(minf(vp.x - 48.0, fr.size.x - 24.0), 520.0)
 		_hint_label.add_theme_font_size_override("font_size", 12)
 	else:
 		_hint_label.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -1047,9 +1169,9 @@ func _layout_overlays() -> void:
 		_hint_label.remove_theme_font_size_override("font_size")
 	_hint_card.reset_size()
 	var hint_bottom := fr.end.y - 8.0 if narrow else vp.y - 16.0
-	_hint_card.position = Vector2(fr.get_center().x - _hint_card.size.x * 0.5, hint_bottom - _hint_card.size.y)
+	_hint_card.position = Vector2(_centred_x(fr, _hint_card.size.x), hint_bottom - _hint_card.size.y)
 	_toasts.reset_size()
-	_toasts.position = Vector2(fr.get_center().x - _toasts.size.x * 0.5,
+	_toasts.position = Vector2(_centred_x(fr, _toasts.size.x),
 		_hint_card.position.y - _toasts.size.y - 8.0)
 	if _help_card.visible:
 		_help_card.reset_size()
@@ -1062,6 +1184,40 @@ func _layout_overlays() -> void:
 		else:
 			_fit_view_card(300.0, vp.y - Style.TOUCH - 40.0)
 			_view_card.position.x = fr.end.x - _view_card.size.x - 4.0
+
+
+## Left edge for something `width` wide centred on the skin area, kept on
+## screen (wider than the area beside the dock, it slides over the skin).
+func _centred_x(fr: Rect2, width: float) -> float:
+	var vp := get_viewport_rect().size
+	return clampf(fr.get_center().x - width * 0.5, 8.0, maxf(8.0, vp.x - width - 8.0))
+
+
+## The hand dock: against one side of the skin area, in the middle of its
+## height (within reach of a hand holding the tablet's edge), clear of the
+## wide layout's top bar and hint line; or floating where its grip was
+## dragged, kept whole on screen. Icons only on a short or narrow screen.
+func _place_dock() -> void:
+	if not dock.visible:
+		return
+	var vp := get_viewport_rect().size
+	var compact := 1 if narrow or vp.y < 640.0 else 0
+	if compact != _dock_compact:
+		_dock_compact = compact
+		dock.set_compact(compact == 1)
+	var area := _skin_area()
+	var s := dock.get_combined_minimum_size()
+	dock.size = s
+	if _dock_floating:
+		var at := _dock_float * vp - Vector2(0.5 * s.x, s.y)
+		dock.position = Vector2(clampf(at.x, 4.0, maxf(4.0, vp.x - s.x - 4.0)),
+			clampf(at.y, 4.0, maxf(4.0, vp.y - s.y - 4.0)))
+		return
+	var top := area.position.y + (0.0 if narrow else 12.0 + Style.TOUCH + 8.0)
+	var bottom := area.end.y - (8.0 if narrow else 64.0)
+	var y := clampf(top + 0.5 * (bottom - top - s.y), 8.0, maxf(8.0, vp.y - s.y - 8.0))
+	var x := area.end.x - s.x - DOCK_GAP if _dock_right else area.position.x + DOCK_GAP
+	dock.position = Vector2(x, y)
 
 
 ## The view card: as tall as its content, but within the screen (it

@@ -21,6 +21,8 @@ signal line_style_changed(index: int)
 signal snap_changed(on: bool)
 signal margin_changed(mm: float)
 signal margin_style_changed(index: int)
+## Pen tool: a pen's pressure sets the marker line's weight.
+signal pressure_width_changed(on: bool)
 
 ## Matches main.gd's Tool enum (the numbers are used by --tool: only add at
 ## the end). "plan" tools are in the Plan mode's bar, the others in Operate.
@@ -106,6 +108,7 @@ var _color_shown := 0
 var _style_shown := 0
 var _snap_shown := true
 var _margin_buttons: Array[Button] = []
+var _pressure_switch: CheckButton
 
 
 func setup(p_sheet: SkinSheet) -> void:
@@ -155,6 +158,7 @@ func setup(p_sheet: SkinSheet) -> void:
 	_build_flap(_pages[6])
 	for t in DRAW_TOOLS:
 		_build_draw(_pages[t])
+	_build_pressure(_pages[7])
 	_build_erase(_pages[13])
 	_build_margin(_pages[14])
 	show_thread(sheet.suture_thread)
@@ -536,6 +540,27 @@ func _build_draw(page: VBoxContainer) -> void:
 	page.add_child(Style.label("Markings are for planning only: they don't change the skin. Erase them with the Erase tool, or undo.",
 		"Caption", true))
 	_button(page, "Clear markings", "trash", func(): clear_requested.emit("markings"))
+
+
+## The Pen tool: line weight from a pen's pressure.
+func _build_pressure(page: VBoxContainer) -> void:
+	var row := HBoxContainer.new()
+	var l := Style.label("Pressure sets the weight")
+	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	l.tooltip_text = "With a pen that reports pressure, pressing harder draws a bolder line. A mouse or a finger draws the usual weight."
+	row.add_child(l)
+	_pressure_switch = CheckButton.new()
+	_pressure_switch.focus_mode = Control.FOCUS_NONE
+	_pressure_switch.button_pressed = true
+	_pressure_switch.toggled.connect(func(on: bool): pressure_width_changed.emit(on))
+	row.add_child(_pressure_switch)
+	# Under the snap switch, before the note and the Clear button.
+	page.add_child(row)
+	page.move_child(row, page.get_child_count() - 3)
+
+
+func show_pressure_width(on: bool) -> void:
+	_pressure_switch.set_pressed_no_signal(on)
 
 
 func _build_margin(page: VBoxContainer) -> void:

@@ -91,6 +91,11 @@ ext_env.Append(CPPDEFINES=["EIGEN_MPL2_ONLY"])
 ext_env.Prepend(LIBS=[solver_lib])
 
 ext_sources = Glob("extension/src/*.cpp")
+# Platform backends that need the platform's own API live in a folder of
+# their own (extension/src/native_pointers.h says what they do).
+if env["platform"] == "windows":
+    ext_sources += Glob("extension/src/windows/*.cpp")
+    ext_env.Append(LIBS=["user32"])  # pointer, touch and window-procedure functions
 
 # Output name, e.g. game/bin/libskinsim.windows.template_debug.x86_64.dll.
 # env["suffix"] encodes platform/target/arch so debug and release builds for

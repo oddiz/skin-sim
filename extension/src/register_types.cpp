@@ -11,6 +11,7 @@
 #include <godot_cpp/core/defs.hpp>
 #include <godot_cpp/godot.hpp>
 
+#include "pointer_bridge.h"
 #include "skin_sheet.h"
 
 using namespace godot;
@@ -22,12 +23,15 @@ static void initialize_skinsim(ModuleInitializationLevel p_level) {
         return;
     }
     GDREGISTER_CLASS(SkinSheet);
+    GDREGISTER_CLASS(PointerBridge);
 }
 
 static void uninitialize_skinsim(ModuleInitializationLevel p_level) {
     if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
         return;
     }
+    // The window must not keep calling into this library once it is gone.
+    PointerBridge::shutdown();
 }
 
 // extern "C" turns off C++ "name mangling" (the compiler normally encodes

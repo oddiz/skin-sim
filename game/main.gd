@@ -1,12 +1,28 @@
 class_name Main
 extends Node3D
-## Main scene logic: touch/mouse input -> grabs, incisions and sutures,
-## camera framing, HUD.
+## Main scene logic: pen, touch and mouse input -> grabs, incisions and
+## sutures, camera framing, HUD.
 ##
-## Input is handled as *touch* events. With the project setting
-## input_devices/pointing/emulate_touch_from_mouse on, a mouse click/drag
-## arrives as touch index 0, so the same code works on desktop and iPhone,
-## and several fingers can grab the skin at once on a touch screen.
+## Every contact on the skin (a finger, a pen, the mouse) is a "contact" with
+## an id: a touch's index, or MOUSE_ID for the mouse and a pen reported as one
+## (pointer_input.gd: what each platform tells about the device). Godot's
+## emulated copies (a touch copied as the mouse for the buttons, and the
+## reverse) are ignored here, so one physical action makes one operation.
+##
+## Pen and touch: the pen (or the mouse) always uses the selected tool. What
+## fingers do is chosen in the hand dock (ui/hand_dock.gd, FingerMode):
+##   TOOL      a finger uses the tool too (phones, finger-only use);
+##   NAVIGATE  one finger pans the view, two pan and pinch-zoom;
+##   HOLD      one finger holds the skin while it is down (countertraction);
+##             two fingers pan and pinch (the hold is let go first). Pin in
+##             the dock turns holds into skin hooks.
+## While the pen works (cutting, placing a stitch, ...) the view holds still:
+## fingers that land then do nothing, and navigating fingers stop until they
+## lift. A hold already on the skin when the pen comes down carries on.
+## A contact the platform cancels, or any contact when the window loses
+## focus or changes size (the screen turns), is interrupted: holds and
+## thread pulls are let go; an incision keeps what was cut, as one undo step;
+## nothing new is made from it.
 ##
 ## Two modes, switched at the head of the tool bar (or P): Operate and Plan.
 ## Each tool belongs to one (ContextPanel.TOOLS "plan"); picking a tool picks
@@ -52,12 +68,17 @@ extends Node3D
 ##   MARGIN  tap a lesion: a circle at the panel's margin round it; or drag
 ##           outward from it for any margin.
 ##
-## Navigation: two fingers pan and pinch-zoom the view. A second finger that
-## lands soon after the first (or before the first has moved) turns both
-## into navigation and cancels what the first had started; once a finger
-## is busy with a tool, more fingers are ignored. Mouse: the wheel zooms
-## about the pointer, right or middle drag pans, Home (or the Fit button)
-## fits the skin in the window.
+## Navigation: two fingers pan and pinch-zoom the view. With fingers on the
+## tool (TOOL), a second finger that lands soon after the first (or before
+## the first has moved) turns both into navigation and cancels what the
+## first had started; once a finger is busy with a tool, more fingers are
+## ignored. Mouse: the wheel zooms about the pointer, right or middle drag
+## pans (a pen's barrel button arrives as the right button), Home (or the
+## Fit button) fits the skin in the window.
+##
+## Pen extras where the platform reports them: hovering previews the tool at
+## the tip; the eraser end rubs out markings whatever the tool; a pressure
+## that varies along a Pen stroke sets its line weight (Pen panel switch).
 ##
 ## The user interface around the skin (tool rail, panels, hints) is built by
 ## ui/app_shell.gd; this script handles the skin: input, tools and undo.
@@ -175,21 +196,78 @@ var _last_tool := {true: Tool.MARK, false: Tool.GRAB}  # per mode (true = Plan),
 var _mark_touch := -1                     # touch index drawing with the pen, -1 = none
 var _mark_rest := PackedVector2Array()    # the stroke so far, rest coordinates
 var _mark_screen := PackedVector2Array()  # and on screen, while drawing
+var _mark_pressures := PackedFloat32Array()  # the pen's pressure at those points
 var _mark_start := Vector2.ZERO
 var _pen_color := 0
 var _suture_buttons: HBoxContainer        # floating Cut button next to the selected suture
 var _lesion_touch := -1                   # touch index about to mark a lesion (on release)
-## Touches on the skin: index -> position. The first one drives the tool;
-## see _unhandled_input for how a second one becomes navigation.
+
+## What fingers do on the skin (hand dock). Stored by number in
+## user://input.cfg: append only.
+enum FingerMode { TOOL, NAVIGATE, HOLD }
+var finger_mode: FingerMode = FingerMode.TOOL
+## The contact id of the mouse, and of a pen the platform reports as the
+## mouse (touch indices are never negative; -1 means "none" everywhere).
+const MOUSE_ID := -2
+## Hold Skin: a finger holds the skin once it has been down this long
+## without a second finger joining it (which would make a pan / pinch
+## instead), so a two-finger gesture never tugs the skin first.
+const HOLD_ARM_S := 0.12
+## Hover preview: shown while the pen (or mouse) hovers, faded out after it
+## has been still this long (a pen leaving the screen sends no event).
+const HOVER_HOLD_S := 1.5
+const HOVER_FADE_S := 0.5
+const INPUT_PREFS := "user://input.cfg"
+
+## What the platform says about each contact's device (pointer_input.gd).
+var pointers := PointerInput.new()
+## Diagnostic (--input-log): every input event Godot delivers, what the skin
+## made of each contact, and (Windows) the native messages behind them.
+var _input_log := false
+var _log_motion_at := {}                  # event class -> usec of its last logged motion
+## Contacts on the skin: id -> position (screen), and id -> PointerInput.Kind.
 var _touches := {}
-var _first_touch := -1
-var _first_time := 0.0                    # s
+var _kinds := {}
+## The contact using the tool (pen, mouse, or a finger in TOOL), -1 = none.
+## One at a time: the tools keep one gesture's state.
+var _tool_id := -1
+var _first_time := 0.0                    # s: when the tool contact came down
 var _first_start := Vector2.ZERO
 var _first_moved := false
-var _ignored := {}                        # touch indices that do nothing
-var _navigating := false
-var _nav_centre := Vector2.ZERO           # two-finger midpoint, last frame
-var _nav_span := 0.0                      # distance between them, last frame
+var _ignored := {}                        # contact ids that do nothing until they lift
+var _idle := {}                           # support fingers holding nothing (off the skin)
+## Contacts moving the view: one (Navigate: pan) or two (pan and pinch).
+var _nav_ids: Array = []
+var _nav_follow := false                  # one finger left of two keeps panning (Navigate)
+var _leftover := {}                       # the finger left from a two-finger gesture
+var _navigating: bool:
+	get:
+		return not _nav_ids.is_empty()
+var _nav_centre := Vector2.ZERO           # their midpoint, last event
+var _nav_span := 0.0                      # distance between them, last event
+var _holds := {}                          # finger id -> grab id: Hold Skin, let go on lift
+var _hold_pending := {}                   # finger id -> {"pos", "t"}: about to hold
+## Moves applied once per frame (latest position): previews and the thread
+## pull, which need no more. Strokes (cut, pen, undermine, erase) take every
+## sample, so curves and corners are kept as drawn.
+var _pending := {}                        # contact id -> latest position
+var _pressure := {}                       # contact id -> latest pressure (0..1)
+var _pen_inverted := false                # the pen's eraser end is towards the screen
+var _hover_pos := Vector2(-1, -1)         # where the pen or mouse hovers (x < 0: not)
+var _hover_t := 0.0                       # s, its last move
+var _hover_key: Array = []                # (when the hover's on-skin test was done)
+var _hover_on_skin := false
+var _pen_seen := false                    # a pen the platform named has touched the skin
+var _finger_mode_chosen := false          # the user picked a finger mode (prefs)
+var _dock_wanted := false
+## Pen panel: a pressure that varies along a stroke sets its weight.
+var pressure_width := true
+var _spark_at := Vector2(-1, -1)          # where the last cutting spark flew
+## When the system last took away a finger that held the skin (s), and
+## whether why was said: on Windows, palm rejection lifts fingers as the pen
+## comes near, which would otherwise look like the hold failing.
+var _hold_lost_at := -10.0
+var _hold_lost_explained := false
 var _pan_button := false                  # right / middle mouse drag
 var _fit_size := 100.0                    # camera.size that fits the skin
 
@@ -218,6 +296,33 @@ func _ready() -> void:
 	# Children are ready before their parent, so the sheet already exists.
 	ui.setup(sheet)
 	panel = ui.context
+	# Every pen and mouse sample as it comes (Godot otherwise merges a
+	# frame's moves into one): incisions and pen strokes follow the hand,
+	# corners included. Previews and the thread pull still update once a frame.
+	Input.use_accumulated_input = false
+	# A resize (the screen turning) reframes the view: whatever was being
+	# done on the skin is interrupted first (before _frame_sheet, below).
+	get_viewport().size_changed.connect(_interrupt_all)
+	_load_input_prefs()
+	if Demos.flag("--input-log"):
+		_input_log = true
+		pointers.set_logging(true)
+		_log("input log on; device source: %s; screen scale %.2f (dpi %d), window %s, viewport %s" % [
+			pointers.source(), DisplayServer.screen_get_scale(), DisplayServer.screen_get_dpi(),
+			get_window().size, get_viewport().get_visible_rect().size])
+	_dock_wanted = DisplayServer.is_touchscreen_available() or Demos.flag("--tablet")
+	ui.show_dock(_dock_wanted)
+	ui.show_finger_mode(finger_mode)
+	ui.finger_mode_selected.connect(set_finger_mode)
+	ui.pin_requested.connect(pin_holds)
+	ui.dock_moved.connect(func():
+		_frame_sheet()
+		_save_input_prefs())
+	ui.dock_dragged.connect(_save_input_prefs)
+	panel.pressure_width_changed.connect(func(on: bool):
+		pressure_width = on
+		_save_input_prefs())
+	panel.show_pressure_width(pressure_width)
 	ui.reset_requested.connect(sheet.reset_simulation)
 	ui.start_over_requested.connect(func():
 		if scenario != null:
@@ -383,76 +488,85 @@ func _on_cleared(what: String) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Godot's emulated copies of events (a finger's touch copied as the mouse,
+	# so that buttons work by touch; and the reverse) carry this device id.
+	# The skin takes each contact from its own events only: one physical
+	# action, one operation.
+	var emulated := event.device == InputEvent.DEVICE_ID_EMULATION
 	if event is InputEventScreenTouch:
-		# Emulated touches are generated even over the UI panel; a press there
-		# is meant for a slider, not for the skin underneath.
-		if event.pressed and (ui.is_over_ui(event.position) \
-				or (_suture_buttons.visible and _suture_buttons.get_global_rect().has_point(event.position))):
+		if emulated:
 			return
 		if event.pressed:
-			_touch_down(event.index, event.position)
+			if _over_ui(event.position):
+				return  # meant for a button or slider, not for the skin underneath
+			_saw_device(true)
+			_contact_down(event.index, event.position, pointers.touch_kind(event.index))
+			_log_contact("down", event.index)
+		elif event.canceled or pointers.touch_cancelled(event.index):
+			_log_contact("cancelled", event.index)
+			_contact_cancel(event.index)
+			_log_contact("done", event.index)
 		else:
-			_touch_up(event.index, event.position)
+			_log_contact("up", event.index)
+			_contact_up(event.index, event.position)
+			_log_contact("done", event.index)
 	elif event is InputEventScreenDrag:
-		if not _touches.has(event.index):
+		if emulated:
 			return
-		_touches[event.index] = event.position
-		if _navigating:
-			_navigate()
-			return
-		if _ignored.has(event.index):
-			return
-		if event.index == _first_touch and event.position.distance_to(_first_start) > NAV_STILL_PX:
-			_first_moved = true
-		if event.index == _cut_touch:
-			var last := camera.unproject_position(_cut_path[_cut_path.size() - 1])
-			if event.position.distance_to(last) >= CUT_SAMPLE_PX:
-				_cut_path.append(_screen_to_sheet_plane(event.position))
-			fx.cut_spark(_screen_to_sheet_plane(event.position))
-			_show_cut_path()
-		elif event.index == _undermine_touch:
-			_paint_undermining(event.position)
-		elif event.index == _excise_touch:
-			_preview_excision(event.position)
-		elif event.index == _flap_touch:
-			_preview_flap(event.position)
-		elif event.index == _mark_touch:
-			_extend_mark(event.position)
-		elif event.index == _shape_touch:
-			_update_shape(event.position)
-		elif event.index == _erase_touch:
-			_erase_mark_at(event.position)
-		elif event.index == _margin_touch:
-			_update_margin(event.position)
-		elif event.index == _pull_touch:
-			_move_pull(event.position)
-		elif event.index == _suture_touch:
-			overlay.suture_line = PackedVector2Array([_suture_start, event.position])
-			overlay.suture_line_ok = _on_skin(_suture_start) \
-				and _on_skin(event.position)
-		elif event.index == _lesion_touch:
-			pass
-		elif _grab_of.has(event.index):
-			_move_grab(event.index, event.position)
+		var pressure: float = event.pressure
+		if _kinds.get(event.index, PointerInput.Kind.FINGER) == PointerInput.Kind.PEN:
+			pressure = pointers.pen_pressure()  # (a pen reported as a touch: the page knows it)
+		_contact_move(event.index, event.position, pressure)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+		if emulated:
+			return  # a finger, taken as a touch
+		var kind := pointers.mouse_kind()
+		if kind == PointerInput.Kind.FINGER:
+			return  # the system's mouse copy of a finger: the touch itself is handled
+		if event.pressed:
+			if _over_ui(event.position):
+				return
+			_contact_down(MOUSE_ID, event.position, kind)
+			_log_contact("down", MOUSE_ID)
+		elif event.canceled or pointers.mouse_cancelled():
+			_log_contact("cancelled", MOUSE_ID)
+			_contact_cancel(MOUSE_ID)
+			_log_contact("done", MOUSE_ID)
+		else:
+			_log_contact("up", MOUSE_ID)
+			_contact_up(MOUSE_ID, event.position)
+			_log_contact("done", MOUSE_ID)
 	elif event is InputEventMouseButton and event.pressed and not ui.is_over_ui(event.position) \
 			and event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+		if _tool_id != -1:
+			return  # the view holds still while the tool works
 		var steps: float = event.factor if event.factor > 0.0 else 1.0
 		_zoom_about(event.position, pow(0.88, steps) if event.button_index == MOUSE_BUTTON_WHEEL_UP \
 			else pow(1.0 / 0.88, steps))
 	elif event is InputEventMouseButton and event.button_index in [MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
-		_pan_button = event.pressed and not ui.is_over_ui(event.position)
+		# (Not a finger's press-and-hold, which the system may turn into a
+		# right click: fingers are handled as touches.)
+		if not emulated and pointers.mouse_kind() != PointerInput.Kind.FINGER:
+			_pan_button = event.pressed and not ui.is_over_ui(event.position)
 	elif event is InputEventMagnifyGesture:  # trackpad pinch (macOS)
-		_zoom_about(event.position, 1.0 / maxf(event.factor, 0.01))
+		if _tool_id == -1:
+			_zoom_about(event.position, 1.0 / maxf(event.factor, 0.01))
 	elif event is InputEventPanGesture:  # trackpad two-finger scroll
-		_pan_by(-event.delta * 4.0)
+		if _tool_id == -1:
+			_pan_by(-event.delta * 4.0)
 	elif event is InputEventMouseMotion:
-		if _pan_button:
+		overlay.probe_pos = event.position  # read the colour map there (any pointer)
+		if emulated or pointers.mouse_kind() == PointerInput.Kind.FINGER:
+			return
+		if not _hold_lost_explained and pointers.mouse_kind() == PointerInput.Kind.PEN:
+			_explain_lost_hold()
+		_pen_inverted = event.pen_inverted
+		if _pan_button and _tool_id == -1:
 			_pan_by(event.relative)
-		# Preview the brush under the mouse (desktop only; touch has no hover),
-		# and read the colour map there.
-		overlay.brush_pos = event.position if tool == Tool.UNDERMINE else Vector2(-1, -1)
-		overlay.probe_pos = event.position
-		overlay.brush_radius_px = sheet.undermine_radius * get_viewport().get_visible_rect().size.y / camera.size
+		if event.button_mask & MOUSE_BUTTON_MASK_LEFT:
+			_contact_move(MOUSE_ID, event.position, event.pressure)
+		elif event.button_mask == 0:
+			_hover(event.position)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		match event.keycode:
 			KEY_W:
@@ -513,49 +627,491 @@ func _unhandled_input(event: InputEvent) -> void:
 				panel.show_label_mode(overlay.label_mode)
 
 
-## A finger (or the mouse) comes down on the skin. The first one uses the
-## tool. A second one, soon after or while the first is still, turns both
-## into a two-finger pan / pinch (the first one's action is cancelled);
-## otherwise it is ignored, as are any further fingers.
-func _touch_down(index: int, pos: Vector2) -> void:
-	_touches[index] = pos
-	if _navigating:
-		_ignored[index] = true
+# --- Input diagnostic (--input-log) -----------------------------------------
+
+func _log(text: String) -> void:
+	print("[%d] GDT %s" % [Time.get_ticks_usec(), text])
+
+
+## Every event, as Godot delivers it (before the interface takes any). Moves
+## are logged at most every 100 ms per kind, and whenever the buttons change.
+func _input(event: InputEvent) -> void:
+	if not _input_log:
+		return
+	var dev := "emulated" if event.device == InputEvent.DEVICE_ID_EMULATION else str(event.device)
+	if event is InputEventScreenTouch:
+		_log("ScreenTouch index=%d %s%s at %s dev=%s kind=%s" % [event.index,
+			"pressed" if event.pressed else "released", " CANCELED" if event.canceled else "",
+			event.position, dev, PointerInput.Kind.keys()[pointers.touch_kind(event.index)]])
+	elif event is InputEventScreenDrag:
+		if _log_motion("drag%d" % event.index, 0):
+			_log("ScreenDrag index=%d at %s dev=%s" % [event.index, event.position, dev])
+	elif event is InputEventMouseButton:
+		_log("MouseButton %d %s%s at %s mask=%d dev=%s kind=%s cancelled=%s" % [event.button_index,
+			"pressed" if event.pressed else "released", " CANCELED" if event.canceled else "",
+			event.position, event.button_mask, dev, PointerInput.Kind.keys()[pointers.mouse_kind()],
+			event.canceled or pointers.mouse_cancelled()])
+	elif event is InputEventMouseMotion:
+		if _log_motion("motion" + dev, event.button_mask):
+			_log("MouseMotion at %s mask=%d pressure=%.3f tilt=%s inverted=%s dev=%s kind=%s" % [
+				event.position, event.button_mask, event.pressure, event.tilt, event.pen_inverted, dev,
+				PointerInput.Kind.keys()[pointers.mouse_kind()]])
+
+
+func _log_motion(key: String, buttons: int) -> bool:
+	var now := Time.get_ticks_usec()
+	var last: Array = _log_motion_at.get(key, [0, -1])
+	if buttons == last[1] and now - int(last[0]) < 100000:
+		return false
+	_log_motion_at[key] = [now, buttons]
+	return true
+
+
+## What the skin made of a contact's event: tool, navigation, hold, ignored.
+func _log_contact(what: String, id: int) -> void:
+	if not _input_log:
+		return
+	var role := "-"
+	if id == _tool_id:
+		role = "tool %s" % Tool.keys()[tool]
+	elif id in _nav_ids:
+		role = "navigation"
+	elif _holds.has(id):
+		role = "hold"
+	elif _hold_pending.has(id):
+		role = "hold (arming)"
+	elif _ignored.has(id):
+		role = "ignored"
+	_log("contact %s %s: %s; fingers %s, holds %d, undo steps %d, incisions %d, sutures %d" % [
+		"mouse/pen" if id == MOUSE_ID else "touch %d" % id, what, role,
+		FingerMode.keys()[finger_mode], _holds.size(), _history.size(), sheet.get_cut_count(),
+		sheet.get_suture_count()])
+
+
+## True over the user interface (rail, panels, dock, the floating suture
+## button): a press there is for a control, not for the skin underneath.
+func _over_ui(pos: Vector2) -> bool:
+	return ui.is_over_ui(pos) \
+		or (_suture_buttons.visible and _suture_buttons.get_global_rect().has_point(pos))
+
+
+## A contact comes down on the skin: the pen or the mouse uses the tool; a
+## finger does what the finger mode says.
+func _contact_down(id: int, pos: Vector2, kind: PointerInput.Kind) -> void:
+	if _touches.has(id):
+		_contact_cancel(id)  # (a press without its release: start afresh)
+	_touches[id] = pos
+	_kinds[id] = kind
+	_pressure.erase(id)
+	_hover_pos = Vector2(-1, -1)
+	if kind == PointerInput.Kind.FINGER:
+		if finger_mode == FingerMode.TOOL:
+			_tool_finger_down(id, pos)
+		else:
+			_support_down(id, pos)
+		return
+	if kind == PointerInput.Kind.PEN:
+		_saw_device(false, true)
+	# The pen or the mouse. One tool gesture at a time: busy, it does nothing.
+	if _tool_id != -1:
+		_ignored[id] = true
+		return
+	# The view holds still while the pen works: fingers moving it stop, and
+	# must lift and come down again to move it afterwards.
+	_freeze_navigation()
+	_start_tool(id, pos)
+
+
+## A finger in TOOL: the first one uses the tool. A second one, soon after or
+## while the first is still, turns both into a two-finger pan / pinch (the
+## first one's action is cancelled); otherwise it is ignored, as are any
+## further fingers, and fingers while the pen or mouse uses the tool.
+func _tool_finger_down(id: int, pos: Vector2) -> void:
+	if not _nav_ids.is_empty():
+		_ignored[id] = true
+		return
+	if _tool_id == -1:
+		for o in _touches:
+			if o != id and _kinds.get(o) == PointerInput.Kind.FINGER:
+				_ignored[id] = true  # another finger still down (after a pinch): lift them all first
+				return
+		_start_tool(id, pos)
 		return
 	var now := Time.get_ticks_msec() / 1000.0
-	if _touches.size() == 1:
-		_first_touch = index
-		_first_time = now
-		_first_start = pos
-		_first_moved = false
-		_on_press(index, pos)
-	elif _touches.size() == 2 and not _ignored.has(_first_touch) \
+	if _kinds.get(_tool_id) == PointerInput.Kind.FINGER \
 			and (now - _first_time < NAV_WINDOW_S or not _first_moved):
-		_cancel_action(_first_touch)
-		_navigating = true
-		_nav_centre = _two_finger_centre()
-		_nav_span = _two_finger_span()
+		var first := _tool_id
+		_tool_id = -1
+		_cancel_action(first)
+		_start_navigation([first, id], false)
 	else:
-		_ignored[index] = true
+		_ignored[id] = true
 
 
-func _touch_up(index: int, pos: Vector2) -> void:
-	if not _touches.has(index):
+func _start_tool(id: int, pos: Vector2) -> void:
+	_tool_id = id
+	_first_time = Time.get_ticks_msec() / 1000.0
+	_first_start = pos
+	_first_moved = false
+	_on_press(id, pos)
+
+
+## A finger in NAVIGATE or HOLD. The first one pans (NAVIGATE) or, after a
+## moment, holds the skin (HOLD); a second one makes a two-finger pan /
+## pinch, letting go of the first one's hold. Further fingers, and fingers
+## that land while the pen or mouse uses the tool, do nothing until lifted.
+func _support_down(id: int, pos: Vector2) -> void:
+	if _tool_id != -1:
+		_ignored[id] = true
 		return
-	_touches.erase(index)
-	if _navigating:
-		if _touches.is_empty():
-			_navigating = false
-			_ignored.clear()
+	if not _leftover.is_empty():
+		# A finger put back down beside the one left from a pan / pinch:
+		# the two-finger gesture carries on.
+		var left: int = _leftover.keys()[0]
+		_leftover.erase(left)
+		_ignored.erase(left)
+		_start_navigation([left, id], finger_mode == FingerMode.NAVIGATE)
+		return
+	var others: Array = []
+	for o in _touches:
+		if o != id and not _ignored.has(o) and _kinds.get(o) == PointerInput.Kind.FINGER:
+			others.append(o)
+	if others.is_empty():
+		if finger_mode == FingerMode.NAVIGATE:
+			_start_navigation([id], true)
 		else:
-			_ignored[_touches.keys()[0]] = true  # the finger left behind does nothing
+			_hold_pending[id] = {"pos": pos, "t": Time.get_ticks_msec() / 1000.0}
+	elif others.size() == 1:
+		var first: int = others[0]
+		_end_hold(first)
+		_idle.erase(first)
+		_start_navigation([first, id], finger_mode == FingerMode.NAVIGATE)
+	else:
+		_ignored[id] = true
+
+
+## A contact moves (pressure: 0..1 where the device reports it).
+func _contact_move(id: int, pos: Vector2, pressure := 0.0) -> void:
+	if not _touches.has(id):
 		return
-	if _ignored.has(index):
-		_ignored.erase(index)
+	_touches[id] = pos
+	_pressure[id] = pressure
+	if _ignored.has(id):
 		return
-	_on_release(index, pos)
+	if id in _nav_ids:
+		_navigate()
+		return
+	if _holds.has(id):
+		sheet.move_grab(_holds[id], _screen_to_sheet_plane(pos))
+		return
+	if id != _tool_id:
+		return  # (a hold about to start, or a finger holding nothing)
+	if pos.distance_to(_first_start) > NAV_STILL_PX:
+		_first_moved = true
+	if id == _cut_touch:
+		var last := camera.unproject_position(_cut_path[_cut_path.size() - 1])
+		if pos.distance_to(last) >= CUT_SAMPLE_PX:
+			_cut_path.append(_screen_to_sheet_plane(pos))
+		_show_cut_path()
+	elif id == _undermine_touch:
+		_paint_undermining(pos)
+	elif id == _mark_touch:
+		_extend_mark(pos)
+	elif id == _erase_touch:
+		_erase_mark_at(pos)
+	elif id == _suture_touch:
+		overlay.suture_line = PackedVector2Array([_suture_start, pos])
+		overlay.suture_line_ok = _on_skin(_suture_start) and _on_skin(pos)
+	elif id in [_excise_touch, _flap_touch, _shape_touch, _margin_touch, _pull_touch]:
+		_pending[id] = pos  # previews and the pull: once a frame (_flush_moves)
+	elif _grab_of.has(id):
+		_move_grab(id, pos)
+
+
+## The latest position of each contact whose moves are applied once a frame.
+func _flush_moves() -> void:
+	for id in _pending:
+		_apply_move(id, _pending[id])
+	_pending.clear()
+
+
+func _apply_move(id: int, pos: Vector2) -> void:
+	if id == _excise_touch:
+		_preview_excision(pos)
+	elif id == _flap_touch:
+		_preview_flap(pos)
+	elif id == _shape_touch:
+		_update_shape(pos)
+	elif id == _margin_touch:
+		_update_margin(pos)
+	elif id == _pull_touch:
+		_move_pull(pos)
+
+
+func _contact_up(id: int, pos: Vector2) -> void:
+	if not _touches.has(id):
+		return
+	if _pending.has(id):
+		_apply_move(id, _pending[id])
+		_pending.erase(id)
+	_touches.erase(id)
+	_kinds.erase(id)
+	if _ignored.has(id):
+		_ignored.erase(id)
+	elif id in _nav_ids:
+		_nav_lift(id)
+	elif _holds.has(id) or _hold_pending.has(id):
+		_end_hold(id)
+	elif id == _tool_id:
+		_tool_id = -1
+		_on_release(id, pos)
+	_idle.erase(id)
+	_leftover.erase(id)
 	if _touches.is_empty():
 		_ignored.clear()
+		_nav_ids.clear()
+
+
+## The platform cancelled a contact (a palm, a system gesture): it is
+## interrupted, not released (see _interrupt_action).
+func _contact_cancel(id: int) -> void:
+	if not _touches.has(id):
+		return
+	if _holds.has(id):
+		_hold_lost_at = Time.get_ticks_msec() / 1000.0
+	_pending.erase(id)
+	_touches.erase(id)
+	_kinds.erase(id)
+	if _ignored.has(id):
+		_ignored.erase(id)
+	elif id in _nav_ids:
+		_nav_lift(id)
+	elif _holds.has(id) or _hold_pending.has(id):
+		_end_hold(id)
+	elif id == _tool_id:
+		_tool_id = -1
+		_interrupt_action(id)
+	_idle.erase(id)
+	_leftover.erase(id)
+	if _touches.is_empty():
+		_ignored.clear()
+		_nav_ids.clear()
+
+
+## Every contact is interrupted: the window lost focus, or changed size (a
+## screen turning reframes the view, so positions would jump).
+func _interrupt_all() -> void:
+	_pan_button = false
+	_hover_pos = Vector2(-1, -1)
+	for id in _touches.keys():
+		_contact_cancel(id)
+
+
+func _notification(what: int) -> void:
+	if _input_log and what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT,
+			NOTIFICATION_WM_CLOSE_REQUEST]:
+		_log("notification %d (focus out / close): contacts %s, holds %d; native counts %s" % [
+			what, _touches.keys(), _holds.size(), pointers.stats()])
+	match what:
+		NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+			_interrupt_all()
+		NOTIFICATION_WM_MOUSE_EXIT:
+			_hover_pos = Vector2(-1, -1)
+
+
+## A contact using the tool ended abnormally: nothing new is made from it.
+## What the stroke already did stays, as one undo step: the incision cut so
+## far (the part not yet cut is dropped), the undermining painted, markings
+## erased, a skin hook already set. Everything else is dropped: a stitch
+## being placed, an excision, flap, shape or margin being designed, a
+## marking being drawn, the forceps (let go), a hook being moved (put back
+## where it was), a thread being pulled (eased back to before the pull).
+func _interrupt_action(index: int) -> void:
+	_hook_tap.erase(index)
+	if index == _cut_touch:
+		if _cut_pieces > 0:
+			sheet.merge_last_cuts(_cut_pieces)
+			_history.append({"kind": "cut"})
+			_status = "Interrupted: the incision cut so far is kept (Undo removes it)."
+		_end_cut_stroke()
+	elif index == _undermine_touch:
+		_undermine_touch = -1
+		overlay.brush_pos = Vector2(-1, -1)
+		if not _undermine_new:
+			_history.append({"kind": "undermine"})
+	elif index == _erase_touch:
+		_erase_touch = -1
+	elif _picked.has(index):
+		var hook: int = _grab_of[index]
+		sheet.move_grab(hook, _picked[index].target)
+		_picked.erase(index)
+		_grab_of.erase(index)
+	elif _grab_of.has(index) and _hooks.has(_grab_of[index]):
+		_grab_still.erase(_grab_of[index])
+		_grab_of.erase(index)
+	else:
+		_cancel_action(index)
+
+
+## Contacts start moving the view; `follow`: if one of two lifts, the other
+## keeps panning (Navigate), else it then does nothing until lifted.
+func _start_navigation(ids: Array, follow: bool) -> void:
+	_nav_ids = ids.duplicate()
+	_nav_follow = follow
+	_rebase_navigation()
+
+
+## Measure from where the fingers are now: a finger joining or leaving the
+## gesture never makes the view jump.
+func _rebase_navigation() -> void:
+	_nav_centre = _nav_point()
+	_nav_span = _nav_spread()
+
+
+func _nav_lift(id: int) -> void:
+	_nav_ids.erase(id)
+	if _nav_ids.is_empty():
+		return
+	if _nav_follow and _touches.has(_nav_ids[0]):
+		_rebase_navigation()
+	else:
+		# The finger left behind does nothing (with fingers off the tool, a
+		# finger put back beside it resumes the gesture: _support_down).
+		_ignored[_nav_ids[0]] = true
+		if _kinds.get(_nav_ids[0]) == PointerInput.Kind.FINGER and finger_mode != FingerMode.TOOL:
+			_leftover[_nav_ids[0]] = true
+		_nav_ids.clear()
+
+
+## The pen or mouse starts using the tool: navigating fingers stop (and do
+## nothing until they lift); so does a finger holding nothing. Holds carry on.
+func _freeze_navigation() -> void:
+	for id in _nav_ids:
+		_ignored[id] = true
+	_nav_ids.clear()
+	_leftover.clear()
+	for id in _idle:
+		_ignored[id] = true
+	_idle.clear()
+
+
+# --- Hold Skin: a finger holds the skin while it is down ---------------------
+# A temporary forceps grab under the finger (same grip and force cap as the
+# Grab tool), never a hook by itself: it is let go when the finger lifts, a
+# second finger joins (pan / pinch), the platform cancels the touch or the
+# window loses focus. Pin (the dock) turns the holds into skin hooks.
+
+## Holds about to start: they start once the finger has been down HOLD_ARM_S
+## (a second finger before then makes a pan / pinch, and nothing was pulled).
+func _arm_holds() -> void:
+	var now := Time.get_ticks_msec() / 1000.0
+	for id in _hold_pending.keys():
+		var p: Dictionary = _hold_pending[id]
+		if now - p.t < HOLD_ARM_S:
+			continue
+		_hold_pending.erase(id)
+		var grab_id := _next_grab_id
+		_next_grab_id += 1
+		# Taken where the finger first touched, then drawn to where it is now.
+		if sheet.grab(grab_id, _screen_to_sheet_plane(p.pos)):
+			_holds[id] = grab_id
+			if _input_log:
+				_log("hold %d taken (finger %d)" % [grab_id, id])
+			sheet.move_grab(grab_id, _screen_to_sheet_plane(_touches.get(id, p.pos)))
+			_haptic(10)
+		else:
+			_idle[id] = true  # not on the skin: it holds nothing
+
+
+func _end_hold(id: int) -> void:
+	_hold_pending.erase(id)
+	if _holds.has(id):
+		if _input_log:
+			_log("hold %d let go (finger %d)" % [_holds[id], id])
+		sheet.release_grab(_holds[id])
+		_holds.erase(id)
+
+
+## Pin: every finger's hold becomes a skin hook, holding the skin where the
+## finger has it when the finger lifts.
+func pin_holds() -> void:
+	_arm_holds()
+	if _holds.is_empty():
+		_status = "Nothing to pin: hold the skin with a finger first (Fingers: Hold)."
+		return
+	for id in _holds.keys():
+		var grab_id: int = _holds[id]
+		_hooks[grab_id] = true
+		fx.tie_pulse(_world_of_grab(grab_id), 0.0, Color(0.95, 0.95, 1.0))
+		_holds.erase(id)
+		_ignored[id] = true  # lifting the finger now leaves the hook
+	_haptic(25)
+	_status = "Pinned: a skin hook holds the skin there. Tap it to let go, or Release."
+
+
+## What fingers do on the skin (the hand dock).
+func set_finger_mode(mode: int) -> void:
+	finger_mode = mode as FingerMode
+	_finger_mode_chosen = true
+	ui.show_finger_mode(mode)
+	_save_input_prefs()
+	_status = [
+		"Fingers use the tool, as the pen does. Two fingers move the view.",
+		"Fingers move the view: one pans, two pan and zoom. The pen uses the tool.",
+		"A finger holds the skin while it is down; Pin keeps it as a hook. Two fingers move the view.",
+	][mode]
+
+
+## The first real touch, or a pen the platform names: show the hand dock. A
+## named pen also moves fingers off the tool (to Navigate) unless a finger
+## mode was chosen, so the hand resting on the screen does not draw.
+func _saw_device(touch: bool, pen := false) -> void:
+	if (touch or pen) and not _dock_wanted:
+		# No reframe here: the view would jump under the contact that
+		# brought the dock. It sits over the skin's edge until the next Fit.
+		_dock_wanted = true
+		ui.show_dock(true)
+	if pen and not _pen_seen:
+		_pen_seen = true
+		if pointers.names_devices() and finger_mode == FingerMode.TOOL and not _finger_mode_chosen:
+			finger_mode = FingerMode.NAVIGATE
+			ui.show_finger_mode(finger_mode)
+			ui.toast("Pen detected: fingers now move the view (one pans, two zoom). Fingers: Hold to hold the skin.")
+
+
+## Input preferences kept between sessions (user://input.cfg): finger mode,
+## the dock's side, pressure for the marker. Scripted runs (demos, checks)
+## neither read nor write them, so they always start the same.
+func _load_input_prefs() -> void:
+	var forced := Demos.arg("--fingers")  # tool | move | hold
+	if forced != "":
+		finger_mode = {"tool": FingerMode.TOOL, "move": FingerMode.NAVIGATE,
+			"hold": FingerMode.HOLD}.get(forced, FingerMode.TOOL)
+		_finger_mode_chosen = true
+	if Demos.scripted():
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load(INPUT_PREFS) != OK:
+		return
+	if forced == "" and cfg.has_section_key("input", "finger_mode"):
+		finger_mode = clampi(int(cfg.get_value("input", "finger_mode")), 0, 2) as FingerMode
+		_finger_mode_chosen = true
+	ui.set_dock_right(bool(cfg.get_value("input", "dock_right", false)))
+	if cfg.has_section_key("input", "dock_float"):
+		ui.set_dock_float(cfg.get_value("input", "dock_float"))
+	pressure_width = bool(cfg.get_value("input", "pressure_width", true))
+
+
+func _save_input_prefs() -> void:
+	if Demos.scripted():
+		return
+	var cfg := ConfigFile.new()
+	cfg.set_value("input", "finger_mode", int(finger_mode))
+	cfg.set_value("input", "dock_right", ui.dock_right())
+	if ui.dock_float() != null:
+		cfg.set_value("input", "dock_float", ui.dock_float())
+	cfg.set_value("input", "pressure_width", pressure_width)
+	cfg.save(INPUT_PREFS)
 
 
 ## Stop what a finger started, without committing it (it became part of a
@@ -600,22 +1156,25 @@ func _cancel_action(index: int) -> void:
 		_end_grab(index, true)
 
 
-func _two_finger_centre() -> Vector2:
-	var k: Array = _touches.keys()
-	return (_touches[k[0]] + _touches[k[1]]) * 0.5
+## The navigating fingers' midpoint (one finger: where it is).
+func _nav_point() -> Vector2:
+	var sum := Vector2.ZERO
+	for id in _nav_ids:
+		sum += _touches.get(id, Vector2.ZERO)
+	return sum / maxf(1.0, _nav_ids.size())
 
 
-func _two_finger_span() -> float:
-	var k: Array = _touches.keys()
-	return (_touches[k[0]] as Vector2).distance_to(_touches[k[1]])
+## The distance between two navigating fingers (0 for one).
+func _nav_spread() -> float:
+	if _nav_ids.size() < 2:
+		return 0.0
+	return (_touches.get(_nav_ids[0], Vector2.ZERO) as Vector2).distance_to(_touches.get(_nav_ids[1], Vector2.ZERO))
 
 
-## Two fingers: the view follows their midpoint and zooms with their spread.
+## The view follows the fingers' midpoint and, with two, zooms with their spread.
 func _navigate() -> void:
-	if _touches.size() < 2:
-		return
-	var centre := _two_finger_centre()
-	var span := _two_finger_span()
+	var centre := _nav_point()
+	var span := _nav_spread()
 	_pan_by(centre - _nav_centre)
 	if _nav_span > 1.0 and span > 1.0:
 		_zoom_about(centre, _nav_span / span)
@@ -661,6 +1220,14 @@ func _apply_ui_scale() -> void:
 
 
 func _on_press(index: int, pos: Vector2) -> void:
+	# The pen's eraser end rubs out markings, whatever the tool (where the
+	# platform reports it: Windows Ink's pen_inverted, the page's pen buttons).
+	if _kinds.get(index, PointerInput.Kind.FINGER) != PointerInput.Kind.FINGER \
+			and (_pen_inverted or pointers.eraser()):
+		if _erase_touch == -1:
+			_erase_touch = index
+			_erase_mark_at(pos)
+		return
 	var cutting := tool == Tool.CUT or (Input.is_key_pressed(KEY_SHIFT) and not is_planning())
 	# A press on a skin hook's ring in another tool: if it stays a tap, it
 	# lets the hook go (on release). The tool still starts as usual, so a
@@ -702,6 +1269,7 @@ func _on_press(index: int, pos: Vector2) -> void:
 			_mark_start = pos
 			_mark_rest = PackedVector2Array()
 			_mark_screen = PackedVector2Array()
+			_mark_pressures = PackedFloat32Array()
 			_extend_mark(pos)
 	elif tool in SHAPE_TOOLS:
 		if _shape_touch == -1:
@@ -754,6 +1322,7 @@ func _on_release(index: int, pos: Vector2) -> void:
 			_status = "A lesion must be on the skin."
 	elif index == _undermine_touch:
 		_undermine_touch = -1
+		overlay.brush_pos = Vector2(-1, -1)  # (the hover preview shows the brush again)
 		if not _undermine_new:  # something was painted: one undo step
 			_history.append({"kind": "undermine"})
 			_status = "Undermined (%d areas)." % sheet.get_undermine_count()
@@ -1126,11 +1695,18 @@ func end_scenario() -> void:
 
 
 func _cancel_all_touches() -> void:
-	for index in _touches.keys():
-		_cancel_action(index)
+	if _tool_id != -1:
+		_cancel_action(_tool_id)
+	_tool_id = -1
+	for id in _holds.keys() + _hold_pending.keys():
+		_end_hold(id)
 	_touches.clear()
+	_kinds.clear()
+	_pending.clear()
 	_ignored.clear()
-	_navigating = false
+	_idle.clear()
+	_leftover.clear()
+	_nav_ids.clear()
 
 
 ## A press in the Grab tool: pick up the skin hook under the finger, or
@@ -1190,8 +1766,13 @@ func _release_hook(id: int) -> void:
 
 
 func release_all_grabs() -> void:
-	if not _hooks.is_empty():
-		_status = "Skin hooks released."
+	if not _hooks.is_empty() or not _holds.is_empty():
+		_status = "Skin hooks released." if _holds.is_empty() else "Skin let go."
+	# Fingers holding the skin let go too, and do nothing until lifted.
+	for id in _holds.keys() + _hold_pending.keys():
+		_ignored[id] = true
+	_holds.clear()
+	_hold_pending.clear()
 	_hooks.clear()
 	_grab_still.clear()
 	_picked.clear()
@@ -1322,8 +1903,18 @@ func _screen_to_sheet_plane(screen_pos: Vector2) -> Vector3:
 
 func _process(delta: float) -> void:
 	Prof.begin("main")
+	_flush_moves()
+	_arm_holds()
+	# Contacts the system took away without a release (Windows: capture lost).
+	for lost in pointers.take_lost():
+		var id: int = MOUSE_ID if lost.mouse else int(lost.id)
+		_log_contact("lost", id)
+		_contact_cancel(id)
 	if _cut_touch != -1:
 		Prof.begin("live cut")
+		if _touches.has(_cut_touch) and _touches[_cut_touch] != _spark_at:
+			_spark_at = _touches[_cut_touch]
+			fx.cut_spark(_screen_to_sheet_plane(_spark_at))
 		_cut_live_piece(false)  # at most one re-mesh per frame
 		# The drawn tail starts at the incision's tip, wherever the skin took it.
 		if not is_nan(_cut_tip_rest.x) and _cut_path.size() > 0:
@@ -1335,6 +1926,7 @@ func _process(delta: float) -> void:
 	Prof.begin("bleed+hooks")
 	_update_bleeding(delta)
 	_update_hooks()
+	_show_contacts()
 	Prof.end("bleed+hooks")
 	var s: Dictionary = sheet.get_step_info()
 	Prof.begin("sutures panel")
@@ -1378,6 +1970,119 @@ func _process(delta: float) -> void:
 		+ _render_stats())
 	Prof.end("hint+stats")
 	Prof.end("main")
+
+
+## The pen or mouse hovers (no button): the tool is previewed at the tip.
+## A hold the system cancelled just before the pen arrived: say why, once.
+func _explain_lost_hold() -> void:
+	if Time.get_ticks_msec() / 1000.0 - _hold_lost_at > 0.5:
+		return
+	_hold_lost_explained = true
+	if _input_log:
+		_log("a hold was cancelled as the pen came near: said why")
+	ui.toast("The system let go of your finger as the pen came near (palm rejection). " \
+		+ "Hold, tap Pin, then use the pen; or turn off \"Ignore touch input when I'm using my pen\" " \
+		+ "in Windows' pen settings.", "warn")
+
+
+func _hover(pos: Vector2) -> void:
+	if _over_ui(pos):
+		_hover_pos = Vector2(-1, -1)
+		return
+	_hover_pos = pos
+	_hover_t = Time.get_ticks_msec() / 1000.0
+
+
+## What the overlay draws for the fingers (hold, pan / pinch, resting) and
+## the hover preview; the dock's Pin and Release follow the holds.
+func _show_contacts() -> void:
+	var contacts: Array = []
+	for id in _touches:
+		if _kinds.get(id) != PointerInput.Kind.FINGER or id == _tool_id:
+			continue  # (the tool draws its own feedback)
+		var role := "rest"
+		if _holds.has(id):
+			role = "hold"
+		elif _hold_pending.has(id):
+			role = "arming"
+		elif id in _nav_ids:
+			role = "nav"
+		var c := {"pos": _touches[id], "role": role}
+		if role == "arming":
+			c.k = clampf((Time.get_ticks_msec() / 1000.0 - _hold_pending[id].t) / HOLD_ARM_S, 0.0, 1.0)
+		contacts.append(c)
+	overlay.contacts = contacts
+	overlay.hover = _hover_preview()
+	ui.show_holds(_holds.size())
+
+
+## The tool at the hovering pen's tip: where the blade or needle would go in
+## (red when off the skin), the brush, forceps or eraser size, the marker's
+## nib, or the thread's end it would take hold of. Fades out once the pen
+## has been still for HOVER_HOLD_S (a pen leaving the screen sends nothing).
+func _hover_preview() -> Dictionary:
+	if _hover_pos.x < 0.0 or _tool_id != -1:
+		return {}
+	var age := Time.get_ticks_msec() / 1000.0 - _hover_t
+	var alpha := clampf(1.0 - (age - HOVER_HOLD_S) / HOVER_FADE_S, 0.0, 1.0)
+	if alpha <= 0.0:
+		return {}
+	var key := [_hover_pos, camera.position, camera.size, sheet.get_render_version()]
+	if key != _hover_key:
+		_hover_key = key
+		_hover_on_skin = _on_skin(_hover_pos)
+	var px_mm := get_viewport().get_visible_rect().size.y / camera.size
+	var h := {"pos": _hover_pos, "alpha": alpha, "ok": _hover_on_skin, "kind": "cross", "r": 0.0}
+	if _pen_inverted or pointers.eraser():
+		h.kind = "eraser"
+		h.r = PICK_PX
+		return h
+	if tool == Tool.CUT or (Input.is_key_pressed(KEY_SHIFT) and not is_planning()):
+		h.kind = "blade"
+	elif tool == Tool.SUTURE:
+		var handle := _thread_handle_near(_hover_pos)
+		if handle.x >= 0.0:
+			h.kind = "handle"
+			h.pos = handle
+		else:
+			h.kind = "needle"
+	elif tool == Tool.UNDERMINE:
+		h.kind = "brush"
+		h.r = sheet.undermine_radius * px_mm
+	elif tool == Tool.GRAB:
+		var hook := _hook_at(_hover_pos)
+		if hook != -1:
+			h.kind = "hook"
+			h.pos = camera.unproject_position(_world_of_grab(hook))
+		else:
+			h.kind = "forceps"
+			h.r = sheet.grab_radius * px_mm
+	elif tool == Tool.LESION:
+		h.kind = "lesion"
+		h.r = 0.5 * sheet.lesion_diameter * px_mm
+	elif tool == Tool.ERASE:
+		h.kind = "eraser"
+		h.r = PICK_PX
+	elif tool == Tool.MARK or tool == Tool.MARGIN or tool in SHAPE_TOOLS:
+		h.kind = "nib"
+		h.color = ContextPanel.PEN_COLORS[_pen_color]
+	return h
+
+
+## The selected stitch's thread end or knot within reach of `pos` (where a
+## press would take hold of the thread: _try_start_pull), or (-1, -1).
+func _thread_handle_near(pos: Vector2) -> Vector2:
+	var su := _selected_info()
+	if su.is_empty():
+		return Vector2(-1, -1)
+	var th := _thread_of(su.id)
+	if th.is_empty():
+		return Vector2(-1, -1)
+	for p in [th.tail_end, th.knot]:
+		var s := camera.unproject_position(p)
+		if pos.distance_to(s) <= HANDLE_PX:
+			return s
+	return Vector2(-1, -1)
 
 
 ## Frame rate and where the time goes: CPU (scripts + solver + building the
@@ -1660,8 +2365,33 @@ func _extend_mark(screen_pos: Vector2) -> void:
 		return  # not over skin
 	_mark_rest.append(X)
 	_mark_screen.append(screen_pos)
+	_mark_pressures.append(_pressure.get(_mark_touch, -1.0))
 	overlay.pen_path = _mark_screen
 	overlay.pen_color = ContextPanel.PEN_COLORS[_pen_color]
+	overlay.pen_weight = _mark_weight()
+
+
+## The marker line's weight from the pen's pressure (Pen panel switch):
+## pressing harder draws a bolder line, 0.6 to 1.8 times the usual. Only a
+## pressure that changes along the stroke counts: a mouse reports a constant
+## (or none), so its lines keep the usual weight.
+func _mark_weight() -> float:
+	if not pressure_width:
+		return 1.0
+	var lo := INF
+	var hi := -INF
+	var sum := 0.0
+	var n := 0
+	for p in _mark_pressures:
+		if p < 0.0:
+			continue  # no reading (the press itself)
+		lo = minf(lo, p)
+		hi = maxf(hi, p)
+		sum += p
+		n += 1
+	if n < 3 or hi - lo < 0.05:
+		return 1.0
+	return lerpf(0.6, 1.8, clampf(sum / n, 0.0, 1.0))
 
 
 func _commit_mark(end: Vector2) -> void:
@@ -1674,7 +2404,11 @@ func _commit_mark(end: Vector2) -> void:
 	# ghost of every stroke stayed frozen on screen, not following the skin.)
 	overlay.pen_path = PackedVector2Array()
 	if _mark_rest.size() >= 2:
-		_add_mark({"kind": "pen", "rest": _mark_rest, "color": _pen_color, "style": _line_style})
+		var m := {"kind": "pen", "rest": _mark_rest, "color": _pen_color, "style": _line_style}
+		var weight := _mark_weight()
+		if weight != 1.0:
+			m.weight = weight
+		_add_mark(m)
 
 
 func _add_mark(m: Dictionary) -> void:

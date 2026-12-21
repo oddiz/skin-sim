@@ -17,9 +17,16 @@ var sheet: SkinSheet
 var camera: Camera3D
 var ui: AppShell
 var main: Node            # main.gd: holds the pen markings
-## The pen stroke being drawn (screen) and its colour.
+## The pen stroke being drawn (screen), its colour and weight (pressure).
 var pen_path := PackedVector2Array()
 var pen_color := Color.BLACK
+var pen_weight := 1.0
+## Fingers on the skin that are not using the tool (main.gd): {"pos",
+## "role": "hold" | "arming" (k: 0..1) | "nav" | "rest"}.
+var contacts: Array = []
+## The tool previewed under a hovering pen or mouse (main._hover_preview):
+## {"pos", "alpha", "ok" (over skin), "kind", "r" (px), "color"}; {} = none.
+var hover := {}
 ## Screen positions of the incision being drawn (empty when not cutting).
 var cut_path := PackedVector2Array()
 ## Needle entry and current finger (screen) of a stitch being placed (empty otherwise).
@@ -155,7 +162,84 @@ func _draw() -> void:
 			draw_arc(t, 20.0, -PI * 0.5, -PI * 0.5 + TAU * k, 40, Color(1, 1, 1, 0.9), 3.0, true)
 			draw_arc(t, 20.0, 0.0, TAU, 40, Color(1, 1, 1, 0.2), 3.0, true)
 		_pill(font, pos, label, 16, color)
+	_draw_contacts(font)
+	_draw_hover()
 	Prof.end("draw")
+
+
+## Fingers not using the tool, so it is clear what each one is moving: a
+## hold (teal, filled ring: it moves the skin), a hold about to start (the
+## ring filling), a pan / pinch (hollow white ring with arrow ticks: it
+## moves the view), a resting finger (faint: it does nothing).
+func _draw_contacts(font: Font) -> void:
+	for c in contacts:
+		var p: Vector2 = c.pos
+		match c.role:
+			"hold":
+				draw_circle(p, 26.0, Color(Style.ACCENT, 0.22))
+				draw_arc(p, 26.0, 0.0, TAU, 40, Color(0, 0, 0, 0.5), 6.0, true)
+				draw_arc(p, 26.0, 0.0, TAU, 40, Style.ACCENT, 3.5, true)
+				_pill(font, p + Vector2(-22, 46), "Holding", 12, Style.ACCENT)
+			"arming":
+				draw_arc(p, 26.0, 0.0, TAU, 40, Color(Style.ACCENT, 0.25), 3.0, true)
+				draw_arc(p, 26.0, -PI * 0.5, -PI * 0.5 + TAU * float(c.get("k", 0.0)), 40, Style.ACCENT, 3.0, true)
+			"nav":
+				draw_arc(p, 24.0, 0.0, TAU, 40, Color(0, 0, 0, 0.45), 5.0, true)
+				draw_arc(p, 24.0, 0.0, TAU, 40, Color(1, 1, 1, 0.8), 2.0, true)
+				for k in 4:  # arrow ticks: this finger moves the view
+					var u := Vector2.from_angle(k * PI * 0.5)
+					draw_line(p + u * 29.0, p + u * 35.0, Color(1, 1, 1, 0.8), 2.0, true)
+			_:
+				draw_arc(p, 20.0, 0.0, TAU, 32, Color(1, 1, 1, 0.22), 1.5, true)
+
+
+## The tool under a hovering pen or mouse: nothing changes until it touches.
+## Light strokes on a dark halo, readable on skin and on every colour map.
+func _draw_hover() -> void:
+	if hover.is_empty():
+		return
+	var a: float = hover.alpha
+	var p: Vector2 = hover.pos
+	var halo := Color(0, 0, 0, 0.55 * a)
+	var white := Color(1, 1, 1, 0.95 * a)
+	var bad := Color(0.95, 0.2, 0.2, 0.95 * a)
+	var ok: bool = hover.ok
+	var r: float = hover.r
+	match hover.kind:
+		"blade":  # where the blade goes in: a sharp red point in a ring
+			var c := Color(COLOR_SCALPEL, a) if ok else Color(0.6, 0.6, 0.6, 0.8 * a)
+			draw_arc(p, 9.0, 0.0, TAU, 28, halo, 4.0, true)
+			draw_arc(p, 9.0, 0.0, TAU, 28, white, 1.5, true)
+			draw_circle(p, 3.0, halo)
+			draw_circle(p, 2.2, c)
+		"needle":  # the needle's entry point
+			var c := Color(0.25, 0.45, 1.0, a) if ok else bad
+			draw_circle(p, 5.5, halo)
+			draw_circle(p, 3.8, c)
+			draw_arc(p, 10.0, 0.0, TAU, 28, Color(c, 0.6 * a), 1.5, true)
+		"handle":  # the thread end (or knot) a press takes hold of
+			draw_arc(p, 16.0, 0.0, TAU, 32, halo, 5.0, true)
+			draw_arc(p, 16.0, 0.0, TAU, 32, white, 2.5, true)
+		"brush", "forceps", "lesion", "eraser":
+			var c := white if ok or hover.kind == "eraser" else bad
+			if r < 2.0:  # a single-point grab
+				draw_circle(p, 4.0, halo)
+				draw_circle(p, 2.5, c)
+			else:
+				draw_arc(p, r, 0.0, TAU, 48, halo, 4.0, true)
+				draw_arc(p, r, 0.0, TAU, 48, c, 1.5, true)
+			draw_circle(p, 1.8, c)
+		"hook":  # a hook a press would pick up
+			draw_arc(p, 15.0, 0.0, TAU, 32, halo, 5.0, true)
+			draw_arc(p, 15.0, 0.0, TAU, 32, white, 2.5, true)
+		"nib":  # the marker's tip, in its ink
+			var ink: Color = hover.get("color", Color.BLACK)
+			draw_circle(p, 5.0, Color(1, 1, 1, 0.7 * a))
+			draw_circle(p, 3.2, Color(ink, a))
+		_:  # crosshair
+			for d in [Vector2(1, 0), Vector2(0, 1)]:
+				draw_line(p - d * 9.0, p + d * 9.0, halo, 4.0, true)
+				draw_line(p - d * 9.0, p + d * 9.0, white if ok else bad, 1.5, true)
 
 
 ## A skin hook: a ring where it holds (tap or drag it there) with a small
@@ -674,7 +758,7 @@ func _mark_on_screen(m: Dictionary) -> Dictionary:
 			pts[k] = camera.unproject_position(piece[k])
 		pieces.append(pts)
 	var d := {"color": ContextPanel.PEN_COLORS[m.color], "style": m.get("style", 0), "pieces": pieces,
-		"extra": [], "label": "", "label_at": Vector2.ZERO}
+		"extra": [], "label": "", "label_at": Vector2.ZERO, "weight": m.get("weight", 1.0)}
 	match m.get("kind", "pen"):
 		"ruler":
 			_ruler_extras(m.rest, d)
@@ -785,7 +869,7 @@ func _draw_marks() -> void:
 	for m in shown:
 		var c: Color = m.color
 		for pts in m.pieces:
-			_draw_styled(pts, c, m["style"])
+			_draw_styled(pts, c, m["style"], m.get("weight", 1.0))
 		for e in m.extra:
 			draw_polyline(e, Color(c, 0.9), 1.5, true)
 	# Labels on top of every line.
@@ -794,37 +878,38 @@ func _draw_marks() -> void:
 			var w := font.get_string_size(m.label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 			_pill(font, m.label_at + Vector2(-0.5 * w, 4.0), m.label, 12, Style.TEXT)
 	if pen_path.size() >= 2:
-		draw_polyline(pen_path, Color(pen_color, 0.9), 3.0, true)
+		draw_polyline(pen_path, Color(pen_color, 0.9), 3.0 * pen_weight, true)
 
 
-## A marker line, solid / dashed / dotted, in the look's ink style. Dashes
-## and dots are laid out along the whole path (Godot's draw_dashed_line
-## restarts its pattern on every segment, which breaks on dense paths).
-func _draw_styled(pts: PackedVector2Array, c: Color, line_style: int) -> void:
+## A marker line, solid / dashed / dotted, in the look's ink style, `weight`
+## times the usual width (a pen's pressure). Dashes and dots are laid out
+## along the whole path (Godot's draw_dashed_line restarts its pattern on
+## every segment, which breaks on dense paths).
+func _draw_styled(pts: PackedVector2Array, c: Color, line_style: int, weight := 1.0) -> void:
 	var neon: bool = style.get("neon", false)
 	var bleed: bool = style.get("ink_bleed", false)
 	if line_style == 0:
 		if neon:
-			draw_polyline(pts, Color(c.lightened(0.3), 0.18), 10.0, true)
-			draw_polyline(pts, Color(c.lightened(0.3), 0.35), 5.5, true)
-			draw_polyline(pts, c.lightened(0.6), 2.2, true)
+			draw_polyline(pts, Color(c.lightened(0.3), 0.18), 10.0 * weight, true)
+			draw_polyline(pts, Color(c.lightened(0.3), 0.35), 5.5 * weight, true)
+			draw_polyline(pts, c.lightened(0.6), 2.2 * weight, true)
 		elif bleed:
 			# Marker ink soaking into the skin: a soft halo under the line.
-			draw_polyline(pts, Color(c, 0.22), 7.0, true)
-			draw_polyline(pts, Color(c, 0.75), 2.6, true)
+			draw_polyline(pts, Color(c, 0.22), 7.0 * weight, true)
+			draw_polyline(pts, Color(c, 0.75), 2.6 * weight, true)
 		else:
-			draw_polyline(pts, Color(c, 0.9), 3.0, true)
+			draw_polyline(pts, Color(c, 0.9), 3.0 * weight, true)
 		return
 	var ink := c.lightened(0.6) if neon else Color(c, 0.85 if bleed else 0.9)
 	if line_style == 2:  # dotted
-		var r := 2.4 if neon else 1.9
+		var r := (2.4 if neon else 1.9) * weight
 		for p in _resample(pts, DOT_PX, 0.0):
 			if bleed:
 				draw_circle(p, r + 1.6, Color(c, 0.2))
 			draw_circle(p, r, ink)
 		return
 	# Dashed: walk the path, drawing DASH_PX on, GAP_PX off.
-	var w := 2.2 if neon else (2.6 if bleed else 3.0)
+	var w := (2.2 if neon else (2.6 if bleed else 3.0)) * weight
 	var period := DASH_PX + GAP_PX
 	var dist := 0.0  # along the path, at pts[k]
 	for k in range(pts.size() - 1):

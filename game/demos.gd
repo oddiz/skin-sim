@@ -18,6 +18,13 @@ extends Node
 ##     [--then-start-over]     check: Start over at frame 100 clears everything
 ##   --ui-scale <x>            size of the interface (default: the screen's
 ##                             pixel density, e.g. 3 on a phone)
+##   --tablet                  show the hand dock without a touchscreen
+##   --fingers <tool|move|hold>  what fingers do on the skin (the dock's
+##                             Fingers switch; otherwise the saved choice)
+##   --input-log               diagnostic: print every input event, what the
+##                             skin made of each contact, and on Windows the
+##                             native pen / touch / mouse messages behind them
+##                             ("WIN" lines; add --log-file <path> to keep them)
 ##   --look <n>                visual style (0 classic, 1 illustration, 2 realistic = default, 3 game)
 ##   --skin-type <n>           1..6 (Fitzpatrick I-VI)
 ##   --msaa <0|1|2>, --fxaa    override the look's anti-aliasing (off, 2x, 4x; FXAA)
@@ -71,6 +78,13 @@ extends Node
 ##                             them and pull the wound open
 ##   --demo-nav                two fingers: pinch out (zoom in) and pan, with
 ##                             the Cut tool on; prints what happened
+##   --demo-tablet             pen and fingers together, as on a tablet (the
+##                             pen as Windows Ink delivers it: the mouse, with
+##                             pressure): navigate then mark; hold the skin
+##                             while the pen cuts, a second finger ignored,
+##                             undo; suture and pull with the pen; one finger
+##                             to two; focus loss and a cancelled touch
+##                             mid-gesture; Pin. Prints one line per step
 ##   --demo-swipe              swipe the tool bar, then tap a tool (run at a phone
 ##                             size, e.g. --resolution 390x844); prints what happened
 ##   --demo-fx                 fire every effect (with --screenshot)
@@ -92,6 +106,15 @@ static func arg(option: String, fallback := "") -> String:
 ## Whether `option` is on the command line.
 static func flag(option: String) -> bool:
 	return OS.get_cmdline_user_args().has(option)
+
+
+## A scripted run (a demo, check, screenshot or benchmark): it starts the
+## same every time, whatever the preferences the user saved.
+static func scripted() -> bool:
+	for a in OS.get_cmdline_user_args():
+		if a.begins_with("--demo") or a.begins_with("--probe") or a in ["--screenshot", "--bench"]:
+			return true
+	return false
 
 
 ## Carry out the command-line options, in this order: demos, mode, scenario,
@@ -127,6 +150,8 @@ func run() -> void:
 		_nav()
 	if flag("--demo-swipe"):
 		_swipe()
+	if flag("--demo-tablet"):
+		_tablet()
 	var mode := arg("--mode")
 	if mode != "":
 		main.set_planning(mode == "plan")
@@ -235,6 +260,42 @@ func _mouse_motion(at: Vector2, rel: Vector2) -> void:
 	e.global_position = at
 	e.relative = rel
 	Input.parse_input_event(e)
+
+
+## The pen, as Windows Ink (and a desktop browser) delivers it: the left
+## mouse button, at a screen point (viewport coordinates).
+func _pen_px(pos: Vector2, pressed: bool) -> void:
+	_mouse_button(_to_window(pos), pressed)
+
+
+## The pen moving: touching (with a pressure, 0..1) or hovering.
+func _pen_move_px(pos: Vector2, pressure := 0.5, touching := true) -> void:
+	var e := InputEventMouseMotion.new()
+	e.button_mask = MOUSE_BUTTON_MASK_LEFT if touching else 0
+	e.pressure = pressure if touching else 0.0
+	e.position = _to_window(pos)
+	e.global_position = e.position
+	Input.parse_input_event(e)
+
+
+## A pen stroke through screen points, one sample per frame.
+func _pen_stroke(points: Array, pressure := 0.5) -> void:
+	_pen_px(points[0], true)
+	await _wait(1)
+	for k in range(1, points.size()):
+		_pen_move_px(points[k], pressure)
+		await _wait(1)
+	_pen_px(points[points.size() - 1], false)
+	await _wait(1)
+
+
+## A tap on a button with a finger (a real touch, as the hand dock takes it).
+func _tap_button(b: Control, index := 5) -> void:
+	var at: Vector2 = b.get_global_rect().get_center()
+	_touch_px(index, at, true)
+	await _wait(1)
+	_touch_px(index, at, false)
+	await _wait(1)
 
 
 ## One finger: down at the first point, through the others, up at the last
@@ -484,9 +545,10 @@ func _hook() -> void:
 	_drag(0, Vector2(12, 6))
 	_touch(0, Vector2(12, 6), false)  # a quick grab: released, no hook
 	main._set_tool(Main.Tool.SUTURE)
-	_touch(0, Vector2(-3, 6), true)
-	_drag(0, Vector2(3, 6))
-	_touch(0, Vector2(3, 6), false)
+	# Bites 5 mm from the incision: the hook holds the right lip open.
+	_touch(0, Vector2(-5, 6), true)
+	_drag(0, Vector2(5, 6))
+	_touch(0, Vector2(5, 6), false)
 	var sheet := main.sheet
 	print("demo-hook: %d grabs, %d hooks" % [sheet.get_grab_info().size(), main._hooks.size()])
 	if flag("--tap-hook"):  # check: a tap on the hook lets it go
@@ -834,3 +896,258 @@ func _screenshot_and_quit(path: String) -> void:
 	var err := get_viewport().get_texture().get_image().save_png(path)
 	print("Screenshot saved to %s (error code %d)" % [path, err])
 	get_tree().quit()
+
+
+## Pen and fingers together, as on a tablet. Prints one line per step.
+func _tablet() -> void:
+	await _wait(3)
+	var sheet := main.sheet
+	var camera := main.camera
+	var px_mm := _to_screen(Vector2(1, 0)).distance_to(_to_screen(Vector2.ZERO))
+	main.ui.show_dock(true)
+
+	# 1. Navigate: one finger pans. The pen comes down while it is still
+	# moving: the view holds still and the pen marks a line (pressure from
+	# light to firm: the line's weight follows it).
+	main.set_finger_mode(Main.FingerMode.NAVIGATE)
+	var x0 := camera.position.x
+	var f := _to_screen(Vector2(0, -12))
+	_touch_px(0, f, true)
+	await _wait(1)
+	for k in range(1, 11):
+		_drag_px(0, f + Vector2(3.0 * k, 0))
+		await _wait(1)
+	var panned := absf(camera.position.x - x0)
+	main.set_planning(true)
+	main._set_tool(Main.Tool.MARK)
+	var held_at := camera.position
+	var a := _to_screen(Vector2(-15, 8))
+	var b := _to_screen(Vector2(15, 8))
+	_pen_px(a, true)
+	for k in range(1, 21):
+		_pen_move_px(a.lerp(b, k / 20.0), 0.15 + 0.04 * k)
+		_drag_px(0, f + Vector2(30.0 + 3.0 * k, 0))  # the finger keeps going
+		await _wait(1)
+	_pen_px(b, false)
+	_drag_px(0, f + Vector2(120.0, 0))
+	await _wait(1)
+	var view_held := camera.position.is_equal_approx(held_at)
+	_touch_px(0, f + Vector2(120.0, 0), false)
+	await _wait(1)
+	var line: Dictionary = main.marks.back() if not main.marks.is_empty() else {}
+	print("tablet 1 navigate+mark: finger panned %.1f mm; pen drew %d marking(s), %d points, weight %.2f; view held while the pen drew: %s" % [
+		panned / 1.0, main.marks.size(), (line.get("rest", []) as Array).size(),
+		line.get("weight", 1.0), view_held])
+
+	# 2. Hold: a finger holds the skin right of the line to be cut; the pen
+	# cuts a vertical incision sample by sample; a second finger lands and
+	# moves meanwhile (ignored: no pan, no zoom, no grab); undo takes the
+	# whole incision back in one step (the dock's Undo, tapped).
+	main.set_planning(false)
+	main.set_finger_mode(Main.FingerMode.HOLD)
+	main._set_tool(Main.Tool.CUT)
+	var cuts0 := sheet.get_cut_count()
+	var steps0: int = main._history.size()
+	var h := _to_screen(Vector2(10, 0))
+	_touch_px(0, h, true)
+	await get_tree().create_timer(Main.HOLD_ARM_S + 0.1).timeout
+	for k in range(1, 6):
+		_drag_px(0, h + Vector2(0.6 * px_mm * k, 0))  # draw the lip 3 mm right
+		await _wait(1)
+	var holding: int = main._holds.size()
+	var cam0 := camera.position
+	var size0 := camera.size
+	a = _to_screen(Vector2(0, -15))
+	b = _to_screen(Vector2(0, 15))
+	_pen_px(a, true)
+	var g := _to_screen(Vector2(-20, 0))
+	var live := 0
+	for k in range(1, 31):
+		_pen_move_px(a.lerp(b, k / 30.0), 0.6)
+		if k == 8:
+			_touch_px(1, g, true)
+		elif k > 8:
+			_drag_px(1, g + Vector2(-4.0 * (k - 8), 0))
+		await _wait(1)
+		live = maxi(live, main._cut_pieces)
+	var grabs_cutting := sheet.get_grab_info().size()
+	_pen_px(b, false)
+	await _wait(1)
+	var still := camera.position.is_equal_approx(cam0) and is_equal_approx(camera.size, size0)
+	_touch_px(1, g + Vector2(-90, 0), false)
+	_touch_px(0, h + Vector2(3.0 * px_mm, 0), false)
+	await _wait(2)
+	var cuts1 := sheet.get_cut_count()
+	var steps := int(main._history.size()) - steps0
+	var grabs_after := sheet.get_grab_info().size()
+	await _tap_button(main.ui.dock._undo)
+	await _wait(2)
+	print("tablet 2 hold+cut: finger holding %d (grabs while cutting %d); second finger: view still %s; incision %d live pieces, %d undo step(s); grabs after lifting %d; dock Undo: cuts %d -> %d -> %d" % [
+		holding, grabs_cutting, still, live, steps, grabs_after, cuts0, cuts1, sheet.get_cut_count()])
+
+	# 3. The pen sutures: an incision, a hover over the skin (the needle's
+	# preview), a stitch across it, a hover over the thread's end (the
+	# handle), then a pull that tightens it and a lift that ties it.
+	await _pen_stroke([_to_screen(Vector2(0, -15)), _to_screen(Vector2(0, -5)),
+		_to_screen(Vector2(0, 5)), _to_screen(Vector2(0, 15))])
+	await _wait(40)
+	main._set_tool(Main.Tool.SUTURE)
+	_pen_move_px(_to_screen(Vector2(-4, 0)), 0.0, false)
+	await _wait(2)
+	var hover_needle: String = main.overlay.hover.get("kind", "none")
+	await _pen_stroke([_to_screen(Vector2(-4, 0)), _to_screen(Vector2(0, 0)), _to_screen(Vector2(4, 0))])
+	await _wait(40)
+	_print_stitch("tablet 3 placed with the pen")
+	if main._selected_suture >= 0:
+		var th: Dictionary = main._thread_of(main._selected_suture)
+		var knot := camera.unproject_position(th.knot)
+		var end := camera.unproject_position(th.tail_end)
+		var out := (end - knot).normalized()
+		_pen_move_px(end, 0.0, false)
+		await _wait(2)
+		var hover_end: String = main.overlay.hover.get("kind", "none")
+		var pts := [end]
+		for k in range(1, 21):
+			pts.append(end + out * px_mm * 0.25 * k)
+		_pen_px(end, true)
+		await _wait(1)
+		for k in range(1, pts.size()):
+			_pen_move_px(pts[k], 0.5)
+			await _wait(1)
+		await _wait(30)
+		_print_stitch("tablet 3 pulled 5 mm with the pen")
+		_pen_px(pts.back(), false)
+		await _wait(30)
+		_print_stitch("tablet 3 let go")
+		print("tablet 3 hover: over the skin '%s', over the thread's end '%s'" % [hover_needle, hover_end])
+
+	# 4. One finger to two: no jump as the second finger lands or the first
+	# lifts, no grab left behind; in Hold, the second finger lets go of the
+	# first one's hold and both move the view.
+	main.set_finger_mode(Main.FingerMode.NAVIGATE)
+	var p0 := _to_screen(Vector2(-12, -8))
+	var p1 := _to_screen(Vector2(12, -8))
+	_touch_px(0, p0, true)
+	for k in range(1, 6):
+		_drag_px(0, p0 + Vector2(0, 3.0 * k))
+		await _wait(1)
+	var before_land := camera.position
+	_touch_px(1, p1, true)
+	await _wait(1)
+	var land_jump := camera.position.distance_to(before_land)
+	var size_a := camera.size
+	for k in range(1, 8):
+		_drag_px(0, p0 + Vector2(-5.0 * k, 15.0))
+		_drag_px(1, p1 + Vector2(5.0 * k, 0))
+		await _wait(1)
+	var zoom := size_a / camera.size
+	var before_lift := camera.position
+	_touch_px(0, p0 + Vector2(-35, 15), false)
+	await _wait(1)
+	var lift_jump := camera.position.distance_to(before_lift)
+	_drag_px(1, p1 + Vector2(45, 0))  # the remaining finger still pans
+	await _wait(1)
+	var follows := not camera.position.is_equal_approx(before_lift)
+	_touch_px(1, p1 + Vector2(45, 0), false)
+	await _wait(1)
+	main.set_finger_mode(Main.FingerMode.HOLD)
+	var cuts_b := sheet.get_cut_count()
+	_touch(0, Vector2(-12, 6), true)
+	await get_tree().create_timer(Main.HOLD_ARM_S + 0.1).timeout
+	await _wait(1)
+	var holds_one: int = main._holds.size()
+	_touch(1, Vector2(12, 6), true)
+	await _wait(1)
+	var holds_two: int = main._holds.size()
+	var grabs_two := sheet.get_grab_info().size()
+	var cam_b := camera.position
+	_drag(0, Vector2(-10, 6))
+	_drag(1, Vector2(14, 6))
+	await _wait(1)
+	var moved := not camera.position.is_equal_approx(cam_b)
+	_touch(0, Vector2(-10, 6), false)
+	_touch(1, Vector2(14, 6), false)
+	await _wait(1)
+	print("tablet 4 one->two: Navigate: view moved %.2f px as the second finger landed, %.2f px as the first lifted, zoom x%.2f, the last finger pans on: %s; Hold: holds %d -> %d with two fingers (grabs %d), they move the view: %s, cuts %d -> %d, grabs after %d" % [
+		land_jump, lift_jump, zoom, follows, holds_one, holds_two, grabs_two, moved,
+		cuts_b, sheet.get_cut_count(), sheet.get_grab_info().size()])
+
+	# 5. Interruptions: the window loses focus while a finger holds and the
+	# pen cuts: the hold lets go, the incision cut so far stays as one undo
+	# step, and the contacts' late releases make nothing. Then the pen pulls
+	# a thread and focus goes: the pull is eased back. Then a cancelled
+	# touch (a palm) lets its hold go.
+	main._set_tool(Main.Tool.CUT)
+	var steps_c: int = main._history.size()
+	var cuts_c := sheet.get_cut_count()
+	_touch(0, Vector2(-14, -4), true)
+	await get_tree().create_timer(Main.HOLD_ARM_S + 0.1).timeout
+	await _wait(1)
+	var held_c: int = main._holds.size()
+	a = _to_screen(Vector2(-6, -15))
+	b = _to_screen(Vector2(-6, 15))
+	_pen_px(a, true)
+	for k in range(1, 16):
+		_pen_move_px(a.lerp(b, k / 30.0), 0.5)
+		await _wait(1)
+	main.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	await _wait(1)
+	var after_focus := [main._holds.size(), sheet.get_grab_info().size(), main._touches.size(),
+		int(main._history.size()) - steps_c, sheet.get_cut_count() - cuts_c]
+	_pen_move_px(a.lerp(b, 0.8), 0.5)  # what arrives after: nothing new
+	_pen_px(b, false)
+	_touch(0, Vector2(-14, -4), false)
+	await _wait(2)
+	var late := [int(main._history.size()) - steps_c, sheet.get_cut_count() - cuts_c]
+	var pull_line := "no stitch selected"
+	main._set_tool(Main.Tool.SUTURE)
+	if main._selected_suture >= 0:
+		var th2: Dictionary = main._thread_of(main._selected_suture)
+		var e2 := camera.unproject_position(th2.tail_end)
+		var o2 := (e2 - camera.unproject_position(th2.knot)).normalized()
+		var tension0: float = main._selected_info().tension_n
+		_pen_px(e2, true)
+		for k in range(1, 9):
+			_pen_move_px(e2 + o2 * px_mm * 0.4 * k, 0.5)
+			await _wait(1)
+		var pulling := main._pull_touch != -1
+		var tension1: float = main._selected_info().tension_n
+		main.notification(Node.NOTIFICATION_WM_WINDOW_FOCUS_OUT)
+		await _wait(5)
+		pull_line = "pulling %s (tension %.2f -> %.2f N), after focus loss pulling %s, tension %.2f N" % [
+			pulling, tension0, tension1, main._pull_touch != -1, main._selected_info().tension_n]
+		_pen_px(e2 + o2 * px_mm * 3.2, false)
+		await _wait(1)
+	_touch(2, Vector2(-14, -4), true)
+	await get_tree().create_timer(Main.HOLD_ARM_S + 0.1).timeout
+	await _wait(1)
+	var held_palm: int = main._holds.size()
+	var cancel := InputEventScreenTouch.new()
+	cancel.index = 2
+	cancel.pressed = false
+	cancel.canceled = true
+	cancel.position = _to_window(_to_screen(Vector2(-14, -4)))
+	Input.parse_input_event(cancel)
+	await _wait(1)
+	print("tablet 5 interruptions: focus loss with %d hold and a cut under way: holds %d, grabs %d, contacts %d, undo steps +%d, cuts +%d; late releases: steps +%d, cuts +%d; thread: %s; cancelled touch: holds %d -> %d, grabs %d" % [
+		held_c, after_focus[0], after_focus[1], after_focus[2], after_focus[3], after_focus[4],
+		late[0], late[1], pull_line, held_palm, main._holds.size(), sheet.get_grab_info().size()])
+
+	# 6. Pin: a finger holds, the other hand taps Pin on the dock: lifting
+	# the finger leaves a skin hook; the dock's Release lets it go.
+	main._set_tool(Main.Tool.CUT)
+	_touch(0, Vector2(14, -10), true)
+	await get_tree().create_timer(Main.HOLD_ARM_S + 0.1).timeout
+	_drag(0, Vector2(17, -10))
+	await _wait(2)
+	var pin_visible: bool = main.ui.dock._pin.is_visible_in_tree()
+	await _tap_button(main.ui.dock._pin)
+	_touch(0, Vector2(17, -10), false)
+	await _wait(2)
+	var hooks: int = main._hooks.size()
+	var grabs_pinned := sheet.get_grab_info().size()
+	var release_visible: bool = main.ui.dock._release.is_visible_in_tree()
+	await _tap_button(main.ui.dock._release)
+	await _wait(2)
+	print("tablet 6 pin: Pin shown while holding %s; after Pin and lifting: hooks %d, grabs %d; Release shown %s; after Release: hooks %d, grabs %d" % [
+		pin_visible, hooks, grabs_pinned, release_visible, main._hooks.size(), sheet.get_grab_info().size()])

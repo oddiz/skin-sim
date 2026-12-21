@@ -5,8 +5,10 @@
 		skin-sim's web page: the loading screen shown while the engine and the
 		simulator download (~30 MB), then the app's canvas.
 		Based on Godot 4.7.2's default shell (godot.html in the web export
-		template); the loading logic below is unchanged from it, only the look
-		of the loading screen is ours. The $GODOT_... placeholders are filled
+		template); the loading logic below is unchanged from it. Ours: the look
+		of the loading screen, the canvas-only gesture settings, and the
+		pointer bookkeeping the app reads for pen and touch (skinsimInput,
+		see game/pointer_input.gd). The $GODOT_... placeholders are filled
 		in by the exporter. Selected in export_presets.cfg
 		(html/custom_html_shell).
 		-->
@@ -33,16 +35,28 @@ html, body, #canvas {
 	border: 0;
 }
 
+html, body {
+	/* No pull-to-refresh or scroll chaining while working near the top. */
+	overscroll-behavior: none;
+}
+
 body {
 	color: var(--text);
 	background-color: var(--bg);
 	overflow: hidden;
-	touch-action: none;
 	font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
 }
 
+/* The app takes every touch and pen contact on its canvas itself (pan,
+   pinch, strokes): the browser's own gestures (scroll, zoom, text
+   selection, the long-press callout) are switched off there only, so the
+   loading and error screens stay ordinary pages. */
 #canvas {
 	display: block;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	-webkit-touch-callout: none;
 }
 
 #canvas:focus {
@@ -212,6 +226,103 @@ h1 {
 			<div id="status-notice"></div>
 		</div>
 
+		<script>
+// Pointer metadata for the app (game/pointer_input.gd reads it through
+// JavaScriptBridge). Godot's web input has no pointer type: a pen arrives as
+// the mouse (Chrome, Edge, Firefox) or as a touch (Safari on iPad), and a
+// cancelled touch as an ordinary release. The browser's pointer events name
+// the device; these listeners run before Godot's (capture phase, on window)
+// and record what the app asks for. They also keep pointer moves that are not
+// the mouse's away from Godot's mouse handler, which listens to every
+// pointermove: a finger moving while the pen is down would otherwise move the
+// pen's stroke, and a pen delivered as a touch would be reported twice.
+window.skinsimInput = (function () {
+	const touchKind = new Map();  // touch identifier -> 'pen' | 'touch'
+	const cancelled = new Set();  // touch identifiers ended by touchcancel
+	let downs = [];               // recent pointerdowns: {type, x, y, t}
+	let lastDownType = 'mouse';   // the latest pointerdown that was not a touch
+	let mouseKind = 'mouse';      // the device behind the latest mousedown
+	let penTouches = 0;           // pen contacts the browser delivers as touches
+	let penPressure = -1;
+	let eraser = false;
+
+	window.addEventListener('pointerdown', (e) => {
+		downs = downs.filter((d) => e.timeStamp - d.t < 1000);
+		downs.push({ type: e.pointerType, x: e.clientX, y: e.clientY, t: e.timeStamp });
+		if (e.pointerType !== 'touch') {
+			lastDownType = e.pointerType;
+			eraser = e.pointerType === 'pen' && (e.buttons & 32) !== 0;
+		}
+		if (e.pointerType === 'pen') {
+			penPressure = e.pressure;
+		}
+	}, true);
+	// Only a mouse or a pen makes mouse events (touches are prevented).
+	window.addEventListener('mousedown', () => { mouseKind = lastDownType; }, true);
+	window.addEventListener('pointermove', (e) => {
+		if (e.pointerType === 'pen') {
+			penPressure = e.pressure;
+		}
+		if (e.pointerType === 'touch' || (e.pointerType === 'pen' && penTouches > 0 && e.buttons !== 0)) {
+			e.stopImmediatePropagation();
+		}
+	}, true);
+	window.addEventListener('touchstart', (e) => {
+		if (touchKind.size > 256) {
+			touchKind.clear();
+			cancelled.clear();
+		}
+		for (const t of e.changedTouches) {
+			let kind = 'touch';
+			if (t.touchType === 'stylus') {
+				kind = 'pen';
+			} else if (t.touchType !== 'direct') {
+				// No touchType (most browsers): the same contact's pointerdown
+				// came just before, at the same place.
+				let best = null;
+				let bestDist = 4;
+				for (const d of downs) {
+					const dist = Math.hypot(d.x - t.clientX, d.y - t.clientY);
+					if (dist < bestDist) {
+						best = d;
+						bestDist = dist;
+					}
+				}
+				if (best !== null && best.type === 'pen') {
+					kind = 'pen';
+				}
+			}
+			touchKind.set(t.identifier, kind);
+			cancelled.delete(t.identifier);
+			if (kind === 'pen') {
+				penTouches++;
+			}
+		}
+	}, true);
+	function ended(cancel) {
+		return (e) => {
+			for (const t of e.changedTouches) {
+				if (touchKind.get(t.identifier) === 'pen') {
+					penTouches = Math.max(0, penTouches - 1);
+				}
+				if (cancel) {
+					cancelled.add(t.identifier);
+				}
+			}
+		};
+	}
+	window.addEventListener('touchend', ended(false), true);
+	window.addEventListener('touchcancel', ended(true), true);
+
+	return {
+		touchKind: (id) => touchKind.get(id) || 'touch',
+		wasCancelled: (id) => cancelled.has(id),
+		mouseKind: () => mouseKind,
+		penPressure: () => penPressure,
+		eraser: () => eraser,
+	};
+}());
+		</script>
 		<script src="$GODOT_URL"></script>
 		<script>
 const GODOT_CONFIG = $GODOT_CONFIG;

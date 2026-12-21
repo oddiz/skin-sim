@@ -163,7 +163,8 @@ first, or before the first has moved, turns both into a two-finger gesture
 and cancels whatever the first had started (no stray cut or grab). Once a
 finger is busy with a tool, more fingers are ignored. With a mouse: the wheel
 zooms about the pointer, right or middle drag pans, Home or **Fit** frames the
-skin again.
+skin again. With a pen, fingers can move the view or hold the skin instead:
+see [Pen and touch](#pen-and-touch-tablets).
 
 | Input | Action |
 |---|---|
@@ -194,6 +195,80 @@ skin again.
 | Esc / ? | Close panels and deselect / keyboard shortcuts |
 | H | Next colour map: plain / tension (max principal) / von Mises / area change / squeezing (min principal) / excess skin |
 | W / R | Wireframe on/off / reset the deformation (incisions and sutures stay) |
+
+### Pen and touch (tablets)
+
+The pen (or the mouse) always uses the selected tool. What fingers do on the
+skin is the **Fingers** switch on the hand dock, a column of large buttons
+beside the skin that appears on a touchscreen (or with `--tablet`):
+
+- **Tool**: a finger uses the tool, as the pen does; two fingers move the view
+  (as described above). The finger-only way to work.
+- **Move**: one finger pans, two pan and zoom. The hand resting on the screen
+  draws nothing.
+- **Hold**: a finger held still for a moment (a ring fills) takes hold of the
+  skin, as the forceps do, and lets go when it lifts; a teal ring marked
+  "Holding" shows where. This is countertraction while the pen cuts or
+  sutures. **Pin** (it appears while a finger holds) turns the holds into skin
+  hooks that stay after the finger lifts; **Release** lets every hold and hook
+  go. A second finger lets go of the first one's hold and both move the view.
+
+The dock also shows the pen's tool, **Undo**, and a ⇄ button that moves it to
+the other side, away from the drawing hand. The **=** strip at its bottom is a
+grip: drag it (finger, pen or mouse) to put the dock anywhere over the skin;
+⇄ puts it back against a side. The finger mode and the dock's place are
+remembered. When the platform tells a pen from a finger (the Windows app;
+Web: Chrome, Edge, Safari on iPad) and no finger mode was chosen yet, the first
+pen stroke switches fingers to Move.
+
+While the pen works the view holds still: fingers moving it stop until they
+lift and come down again. A hold already in place when the pen goes down
+carries on. A finger that lands while the pen works does nothing. If the
+window loses focus, the screen turns, or the system cancels a touch (a palm,
+a system gesture), holds let go, a thread being pulled eases back, and nothing
+new is cut, stitched or grabbed; an incision already under way is kept as far
+as it was cut (one undo step).
+
+Pen extras, where the platform reports them:
+
+- **Hover**: a preview of the tool under the hovering pen: the blade's tip,
+  the needle's entry, the brush, forceps or eraser size, the marker's nib, the
+  thread end the pen would take hold of. Red when off the skin; it fades when
+  the pen stays still.
+- **Pressure** sets the weight of a marker stroke (Pen panel: "Pressure sets
+  the weight"). It never affects cutting, stitching or pulling.
+- **Eraser end** (Windows Ink, and the browser's eraser button) rubs out
+  markings, whatever the tool.
+- **Barrel button**, where it reports as the right button (Windows Ink),
+  drags the view, as a right drag does.
+
+Strokes use every sample the device sends, so corners stay sharp; the live
+cutter still cuts once a frame, and a whole stroke is one undo step.
+
+What each platform reports: in the Windows app, Godot delivers the pen as the
+mouse; the extension watches the window's own pen, touch and mouse messages,
+which name the device (`extension/src/native_pointers.h`), so the pen, the
+mouse and fingers are told apart, and a pen stroke the system cancels or takes
+away (capture lost) is interrupted rather than finished. It also turns off
+Windows' press-and-hold (right click) over the window, so a finger holding the
+skin stays a hold. In the browser, the page (`game/web/shell.html`) does the
+same from the browser's pointer events and passes on the pen's pressure and
+eraser button, whether the browser delivers the pen as the mouse (Chrome and
+Edge on Windows) or as a touch (Safari on iPad). Tilt is not used.
+
+**Pen and finger together.** Windows lifts fingers while the pen is near the
+screen when "Ignore touch input when I'm using my pen" is on (Settings →
+Bluetooth & devices → Pen & Windows Ink → Additional pen settings), and some
+devices do it regardless: a finger already holding the skin is cancelled as the
+pen comes near (the hold lets go, and the app says why, once), and fingers that
+land while it is near are not delivered. Then hold, tap **Pin**, and use the
+pen; or keep the Grab tool's skin hooks.
+
+**Input diagnostic.** `--input-log` prints every input event Godot delivers,
+what the skin made of each contact, and in the Windows app the native messages
+behind them ("WIN" lines: pointer id, device type, contact and cancel flags,
+pen pressure and tilt). Exported app: `skin-sim.exe --log-file input.log --
+--input-log`.
 
 Incisions are stored in rest (tissue) coordinates, so you can cut skin that is
 being pulled. They stay one element away from the pinned outer border, and a

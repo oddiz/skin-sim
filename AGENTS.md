@@ -12,7 +12,9 @@ When a change involves C++, Godot, or build tooling, briefly explain the reasoni
   dependency (SConstruct gives it no Godot include path). Builds and tests headless
   (`solver/tests`); keep it verifiable against reference FEM software and wrappable for
   Python later.
-- `extension/`: thin GDExtension layer exposing the solver to Godot as nodes. No physics.
+- `extension/`: thin GDExtension layer exposing the solver to Godot as nodes, plus the
+  native input bridge (`PointerBridge`: which device sent an event; platform code under
+  `extension/src/<platform>/`). No physics.
 - `game/`: Godot project. GDScript for UI (built in code under `game/ui/`), input and
   scene logic.
 
@@ -37,7 +39,8 @@ The model (membrane, materials, tethering, prestress) is summarised in README â†
   force-capped (Huber) and solved via the Woodbury identity, never a dense block.
   Units: mm, kPa, N.
 - **Stored numbers are append-only**: `FlapType` (`solver/include/skinsim/flaps.hpp`),
-  `Main.Tool` (`--tool`) and lesion kinds (scenario files). Add values at the end; never
+  `Main.Tool` (`--tool`), `Main.FingerMode` (saved input preferences) and lesion
+  kinds (scenario files). Add values at the end; never
   renumber.
 - **Comments** explain why, in timeless terms: what the code does and the reason, without
   milestone tags or the history of what was tried.
