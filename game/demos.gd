@@ -576,7 +576,10 @@ func _flap(type: int) -> void:
 		await _wait(1)
 	main.panel.flap_plan_only = false
 	await _wait(30)  # let the defect open (prestress) before pulling the flap in
-	main._tie_key_sutures()
+	# Finished knots at once, as _tie does (the app's 'Tie key sutures' lays
+	# them loose, for tightening by hand, which would leave the flap open).
+	for id in main.sheet.tie_key_sutures(0.0, false):
+		main._history.append({"kind": "suture", "id": id})
 	_map(1)
 	main.ui.refresh()
 

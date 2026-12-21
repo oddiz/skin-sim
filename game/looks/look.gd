@@ -20,6 +20,9 @@ const SKIN_TYPES := [
 	[Color(0.30, 0.19, 0.13), Color(0.18, 0.11, 0.07), 0.0],
 ]
 
+## The dermis in the Realistic cut face (set_skin_type leans it towards the tone).
+const REALISTIC_DERMIS := Color(0.80, 0.54, 0.53)
+
 ## Index = the value of --look and the View panel's switch.
 const NAMES := ["Classic", "Illustration", "Realistic", "Game"]
 const BLURBS := [
@@ -145,17 +148,23 @@ func _realistic() -> void:
 	wall_material.set_shader_parameter("show_contact", 0.0)
 	wall_material.set_shader_parameter("outline", 0.0)
 	wall_material.set_shader_parameter("wetness", 0.7)
+	# Muted layers that blend into each other, so the cut face reads as one
+	# edge of the skin rather than a striped band that outshines it.
 	wall_material.set_shader_parameter("epidermis", Color(0.62, 0.42, 0.36))
-	wall_material.set_shader_parameter("dermis", Color(0.86, 0.55, 0.52))
-	wall_material.set_shader_parameter("fat", Color(0.97, 0.80, 0.38))
-	wall_material.set_shader_parameter("deep", Color(0.62, 0.12, 0.10))
+	wall_material.set_shader_parameter("dermis", REALISTIC_DERMIS)
+	wall_material.set_shader_parameter("fat", Color(0.86, 0.72, 0.46))
+	wall_material.set_shader_parameter("deep", Color(0.58, 0.16, 0.14))
+	wall_material.set_shader_parameter("layer_blend", 0.08)
 	wall_material.set_shader_parameter("depth_shade", 0.5)
 	bed_material = _shader_material("res://looks/bed.gdshader")
 	bed_material.set_shader_parameter("wetness", 0.75)
-	bed_material.set_shader_parameter("tissue", Color(0.66, 0.13, 0.11))
-	bed_material.set_shader_parameter("tissue_dark", Color(0.36, 0.04, 0.05))
-	bed_material.set_shader_parameter("fat_amount", 0.6)
-	bed_material.set_shader_parameter("fat_islands", Color(0.95, 0.78, 0.38))
+	# A deep, slightly brownish red with a few pale fat islands: the bed sits
+	# behind the skin instead of competing with it.
+	bed_material.set_shader_parameter("tissue", Color(0.58, 0.17, 0.15))
+	bed_material.set_shader_parameter("tissue_dark", Color(0.36, 0.08, 0.08))
+	bed_material.set_shader_parameter("fat_amount", 0.3)
+	bed_material.set_shader_parameter("fat_islands", Color(0.80, 0.62, 0.42))
+	bed_material.set_shader_parameter("blood_color", Color(0.31, 0.06, 0.06))
 	drape_material = _shader_material("res://looks/drape.gdshader")
 	drape_on_skin = true
 	msaa = Viewport.MSAA_DISABLED
@@ -280,9 +289,12 @@ func set_skin_type(i: int) -> void:
 	m.set_shader_parameter("haemoglobin", Color(tone.r * 0.98, tone.g * 0.62, tone.b * 0.66))
 	m.set_shader_parameter("blanched", tone.lerp(Color(0.97, 0.90, 0.80), 0.25 + 0.35 * tone.get_luminance()))
 	m.set_shader_parameter("undermined_tone", tone.lerp(Color(0.62, 0.48, 0.58), 0.5))
-	# The epidermis seen in the cut face carries the pigment.
+	# The epidermis seen in the cut face carries the pigment. The dermis below
+	# it leans a little towards the tone, so on dark skin the cut face does
+	# not glow as a pale band beside it.
 	if wall_material is ShaderMaterial:
 		wall_material.set_shader_parameter("epidermis", tone.darkened(0.3))
+		wall_material.set_shader_parameter("dermis", REALISTIC_DERMIS.lerp(tone, 0.4))
 
 
 ## Bleeding, every frame: `level` 0..1 how much blood has come out so far,

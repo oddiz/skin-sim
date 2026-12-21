@@ -9,8 +9,8 @@
 //    out so they never shimmer)
 //  - dog-ears: real ridges along the wrinkle crests
 //  - blanching: stretched skin pales towards yellow-white, squeezed flushes
-//  - along the lips: a narrow, muted mauve-red rim, never brighter than the
-//    skin beside it and at least a pixel or two wide at any zoom
+//  - along the lips: a narrow, muted mauve-red rim, at least a pixel or two
+//    wide at any zoom, its brightness kept close to the skin's on dark skin
 //  - the drape: woven cloth glued over the skin's margin, outside the
 //    fenestration; drawn on the skin's rest coordinates so it moves with it
 //  - light: wrapped diffuse with a red glow at the light/shadow line (light
@@ -91,12 +91,14 @@ void fragment() {
 	col *= mix(0.86, 1.0, smoothstep(0.0, 0.9, lip_mm));
 	// The rim is about 0.22 mm wide but never under ~1.5 px, so it stays a
 	// steady line when zoomed out instead of breaking up; its colour is
-	// densest at the edge. Its brightness is capped below the skin's, so on
-	// dark skin it reads as a deeper edge rather than a pale outline.
+	// densest at the edge. On light skin it is darker than the skin. On dark
+	// skin a darker rim sinks into the lip's shadow, so there it keeps its
+	// hue but sits a little above the skin's brightness (at most 1.15x): the
+	// edge stays traceable by colour without becoming a pale outline.
 	float rim_w = max(0.22, 1.5 * mm_per_px);
 	float rim = 1.0 - smoothstep(0.35 * rim_w, rim_w + mm_per_px, lip_mm);
 	vec3 lum = vec3(0.299, 0.587, 0.114);
-	vec3 rim_col = rim_color * min(1.0, 0.7 * dot(col, lum) / dot(rim_color, lum));
+	vec3 rim_col = rim_color * min(1.0, 1.15 * dot(col, lum) / dot(rim_color, lum));
 	col = mix(col, rim_col, 0.75 * rim);
 	float w = rim;
 

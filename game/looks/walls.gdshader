@@ -13,6 +13,7 @@ uniform vec3 ink : source_color = vec3(0.30, 0.10, 0.09);
 uniform vec3 contact_color : source_color = vec3(0.25, 0.50, 1.0);
 uniform float epidermis_end = 0.08;
 uniform float dermis_end = 0.55;
+uniform float layer_blend = 0.0;  // share of the band over which neighbouring layers blend; 0 = a crisp boundary
 uniform float show_contact = 1.0;
 uniform float lobule_mm = 0.9;   // fat lobule size
 uniform float wetness = 0.0;     // 0 matte .. 1 glistening
@@ -33,11 +34,12 @@ void vertex() {
 
 void fragment() {
 	float aa = fwidth(depth) * 1.5;
-	vec3 col = mix(epidermis, dermis, smoothstep(epidermis_end - aa, epidermis_end + aa, depth));
+	float lb = aa + layer_blend;
+	vec3 col = mix(epidermis, dermis, smoothstep(epidermis_end - lb, epidermis_end + lb, depth));
 	// Fat: lobules from a cellular noise, a little paler at their edges.
 	float cells = texture(cell_tex, vec2(along, depth * 2.0) / (lobule_mm * 8.0)).r;
 	vec3 fat_col = fat * mix(0.82, 1.05, cells);
-	col = mix(col, fat_col, smoothstep(dermis_end - aa, dermis_end + aa, depth));
+	col = mix(col, fat_col, smoothstep(dermis_end - lb, dermis_end + lb, depth));
 	col = mix(col, deep, smoothstep(0.85, 1.0, depth) * 0.6);
 	col *= 1.0 - depth_shade * depth;
 	col = mix(col, contact_color, show_contact * pressure * 0.8);
