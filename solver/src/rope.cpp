@@ -229,7 +229,7 @@ void SutureThread::update(const Input& in, double dt) {
     rope_.pin(loop_b_.back(), on_skin(in.hole_b));
     const double span = (in.hole_b - in.hole_a).norm();
     const double loop = span + kSlackShown * std::max(0.0, in.slack);
-    const bool locked = in.throws >= 3;
+    const bool locked = in.locked;
     const bool held = in.held && in.hold.allFinite();
     // The tails are cut when the knot is locked; a locked knot taken hold of
     // again (to pull it tighter) has its ear drawn out to the finger, and

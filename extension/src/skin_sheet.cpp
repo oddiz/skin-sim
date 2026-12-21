@@ -11,6 +11,7 @@
 #include <godot_cpp/variant/packed_int32_array.hpp>
 #include <godot_cpp/variant/packed_vector3_array.hpp>
 
+#include "skinsim/cuts.hpp"  // point_segment_distance
 #include "skinsim/excision.hpp"
 #include "skinsim/info.hpp"
 
@@ -83,7 +84,7 @@ skinsim::SutureParams SkinSheet::app_default_sutures() {
 skinsim::TissueParams SkinSheet::app_default_tissue() {
     // Illustrative values chosen to feel plausible, NOT calibrated: horizontal
     // RSTL; collagen fibres carry the strain-stiffening along them, so the
-    // isotropic matrix stiffens less than in M3; living skin pre-stretched 8%
+    // isotropic matrix needs less of its own; living skin pre-stretched 8%
     // along the RSTL and 3% across, so incisions gape.
     skinsim::TissueParams p;
     p.stiffening = 4.0;
@@ -174,7 +175,6 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("excise_fusiform", "tip_a", "tip_b"), &SkinSheet::excise_fusiform);
     ClassDB::bind_method(D_METHOD("get_fusiform_outline", "tip_a", "tip_b"), &SkinSheet::get_fusiform_outline);
     ClassDB::bind_method(D_METHOD("undo_excise"), &SkinSheet::undo_excise);
-    ClassDB::bind_method(D_METHOD("get_excision_count"), &SkinSheet::get_excision_count);
     ClassDB::bind_method(D_METHOD("set_ellipse_ratio", "ratio"), &SkinSheet::set_ellipse_ratio);
     ClassDB::bind_method(D_METHOD("get_ellipse_ratio"), &SkinSheet::get_ellipse_ratio);
     ClassDB::bind_method(D_METHOD("set_tip_angle_deg", "deg"), &SkinSheet::set_tip_angle_deg);
@@ -182,7 +182,6 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("add_lesion", "point"), &SkinSheet::add_lesion);
     ClassDB::bind_method(D_METHOD("undo_lesion"), &SkinSheet::undo_lesion);
     ClassDB::bind_method(D_METHOD("clear_lesions"), &SkinSheet::clear_lesions);
-    ClassDB::bind_method(D_METHOD("get_lesion_count"), &SkinSheet::get_lesion_count);
     ClassDB::bind_method(D_METHOD("set_lesion_diameter", "mm"), &SkinSheet::set_lesion_diameter);
     ClassDB::bind_method(D_METHOD("get_lesion_diameter"), &SkinSheet::get_lesion_diameter);
     ClassDB::bind_method(D_METHOD("set_lesion_kind", "kind"), &SkinSheet::set_lesion_kind);
@@ -215,7 +214,6 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_heatmap_auto_range"), &SkinSheet::get_heatmap_auto_range);
     ClassDB::bind_method(D_METHOD("set_heatmap_contours", "on"), &SkinSheet::set_heatmap_contours);
     ClassDB::bind_method(D_METHOD("get_heatmap_contours"), &SkinSheet::get_heatmap_contours);
-    ClassDB::bind_method(D_METHOD("get_heatmap_range_now"), &SkinSheet::get_heatmap_range_now);
     ClassDB::bind_method(D_METHOD("get_render_version"), &SkinSheet::get_render_version);
     ClassDB::bind_method(D_METHOD("get_tension_lines", "spacing_mm"), &SkinSheet::get_tension_lines);
     ClassDB::bind_method(D_METHOD("sample_heatmap", "world_point"), &SkinSheet::sample_heatmap);
@@ -252,8 +250,7 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_suture_tightness", "id", "tightness"), &SkinSheet::set_suture_tightness);
     ClassDB::bind_method(D_METHOD("stitch", "entry", "exit"), &SkinSheet::stitch);
     ClassDB::bind_method(D_METHOD("set_suture_pull", "id", "newtons"), &SkinSheet::set_suture_pull);
-    ClassDB::bind_method(D_METHOD("throw_suture", "id", "side"), &SkinSheet::throw_suture);
-    ClassDB::bind_method(D_METHOD("unthrow_suture", "id"), &SkinSheet::unthrow_suture);
+    ClassDB::bind_method(D_METHOD("unlock_suture", "id"), &SkinSheet::unlock_suture);
     ClassDB::bind_method(D_METHOD("release_suture_pull", "id"), &SkinSheet::release_suture_pull);
     ClassDB::bind_method(D_METHOD("set_suture_drawn", "id", "mm"), &SkinSheet::set_suture_drawn);
     ClassDB::bind_method(D_METHOD("lock_suture", "id"), &SkinSheet::lock_suture);
@@ -444,16 +441,16 @@ void SkinSheet::_process(double p_delta) {
 void SkinSheet::update_threads(double p_dt) {
     const skinsim::Simulation* s = sim();
     std::map<int, skinsim::SutureThread> kept;
-    thread_knots_.clear();
+    thread_locked_.clear();
     if (s) {
         for (const skinsim::SutureInfo& su : s->suture_info()) {
-            thread_knots_[su.id] = ThreadKnot{su.throws, su.square};
+            thread_locked_[su.id] = su.locked;
             skinsim::SutureThread::Input in;
             in.hole_a = su.a;
             in.hole_b = su.b;
             in.slack = su.slack;
             in.slid = su.slid;
-            in.throws = su.throws;
+            in.locked = su.locked;
             auto hold = thread_holds_.find(su.id);
             in.held = hold != thread_holds_.end();
             if (in.held) in.hold = hold->second;
@@ -943,8 +940,6 @@ skinsim::Field SkinSheet::heat_field() const {
                                                : skinsim::Field::AreaChange;
 }
 
-double SkinSheet::get_heatmap_range_now() const { return stress_range() * 1000.0; }
-
 double SkinSheet::stress_range() const {
     const double kpa = heatmap_auto_range_ && auto_range_kpa_ > 0.0 ? auto_range_kpa_ : heatmap_range_kpa_;
     return kpa / 1000.0;  // solver stresses are in MPa
@@ -1152,12 +1147,9 @@ void SkinSheet::update_lip_data() {
     for (const skinsim::Edge& e : mesh_.cut_edges) lip_edges.insert({e[0], e[1]});
     auto rest_dist_to_cut = [&](const Eigen::Vector2d& X) {
         double best = kCap;
-        for (const skinsim::Edge& e : mesh_.cut_edges) {
-            const Eigen::Vector2d A = mesh_.rest_positions.col(e[0]), AB = mesh_.rest_positions.col(e[1]) - A;
-            const double len2 = AB.squaredNorm();
-            const double t = len2 > 0.0 ? std::clamp((X - A).dot(AB) / len2, 0.0, 1.0) : 0.0;
-            best = std::min(best, (A + t * AB - X).norm());
-        }
+        for (const skinsim::Edge& e : mesh_.cut_edges)
+            best = std::min(best, skinsim::point_segment_distance(X, mesh_.rest_positions.col(e[0]),
+                                                                  mesh_.rest_positions.col(e[1])));
         return best;
     };
     std::map<std::pair<int, int>, int> mid_of;  // edge -> vertex index of its midpoint
@@ -1325,14 +1317,9 @@ bool SkinSheet::lock_suture(int p_id) {
     return s && s->lock_suture(p_id);
 }
 
-int SkinSheet::throw_suture(int p_id, int p_side) {
+bool SkinSheet::unlock_suture(int p_id) {
     skinsim::Simulation* s = sim();
-    return s ? s->add_suture_throw(p_id, p_side) : -1;
-}
-
-bool SkinSheet::unthrow_suture(int p_id) {
-    skinsim::Simulation* s = sim();
-    return s && s->remove_suture_throw(p_id);
+    return s && s->unlock_suture(p_id);
 }
 
 void SkinSheet::set_thread_hold(int p_id, const Vector3& p_world_point, double p_height_mm) {
@@ -1372,8 +1359,8 @@ Array SkinSheet::get_threads() const {
         }
     };
     for (const auto& [id, t] : threads_) {
-        auto knot = thread_knots_.find(id);
-        if (knot == thread_knots_.end()) continue;
+        auto locked = thread_locked_.find(id);
+        if (locked == thread_locked_.end()) continue;
         Dictionary d;
         d["id"] = id;
         PackedVector3Array loop, tails;
@@ -1392,8 +1379,7 @@ Array SkinSheet::get_threads() const {
         d["knot"] = world(t.knot());
         d["tail_end"] = world(t.tail_end());
         d["long_tail_mm"] = t.long_tail_length();
-        d["throws"] = knot->second.throws;
-        d["square"] = knot->second.square;
+        d["locked"] = locked->second;
         out.push_back(d);
     }
     return out;
@@ -1422,10 +1408,7 @@ int SkinSheet::pick_suture(const Vector3& p_world_point, double p_max_distance_m
     int best = -1;
     double best_d = p_max_distance_mm;
     for (const skinsim::SutureInfo& su : s->suture_info()) {
-        const Eigen::Vector2d ab = su.b - su.a;
-        const double len2 = ab.squaredNorm();
-        const double t = len2 > 0.0 ? std::clamp((p - su.a).dot(ab) / len2, 0.0, 1.0) : 0.0;
-        const double d = (su.a + t * ab - p).norm();
+        const double d = skinsim::point_segment_distance(p, su.a, su.b);
         if (d < best_d) {
             best_d = d;
             best = su.id;
@@ -1477,8 +1460,7 @@ Array SkinSheet::get_suture_info() const {
         d["tension_n"] = su.tension;
         d["strength_n"] = su.strength;
         d["load"] = su.load;
-        d["throws"] = su.throws;
-        d["square"] = su.square;
+        d["locked"] = su.locked;
         d["pull_n"] = su.pull;
         d["lip_gap_mm"] = su.lip_gap;
         d["slack_mm"] = su.slack;

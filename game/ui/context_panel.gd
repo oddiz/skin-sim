@@ -636,12 +636,9 @@ func show_selected_suture(info: Dictionary) -> void:
 		_load_bar.visible = false
 		return
 	# Where the stitch is in its life: placed, tightened, tied.
-	var throws: int = info.throws
-	var tight: bool = throws > 1 or info.force > 0.0
-	var steps := ["Place ✓", "Tighten" + (" ✓" if tight else ""), "Knot tied" + (" ✓" if throws >= 3 else "")]
+	var tight: bool = info.locked or info.force > 0.0
+	var steps := ["Place ✓", "Tighten" + (" ✓" if tight else ""), "Knot tied" + (" ✓" if info.locked else "")]
 	_suture_steps.text = "  ·  ".join(steps)
-	if throws >= 3 and not info.square:
-		_suture_steps.text += "   (granny knot)"
 	_load_bar.visible = true
 	var load: float = info.load if info.strength_n > 0.0 else 0.0
 	_load_bar.value = clampf(load, 0.0, 1.0)

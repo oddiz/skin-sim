@@ -177,8 +177,6 @@ public:
     // Contour lines (isolines) over the colours, every tenth of the scale.
     void set_heatmap_contours(bool p_on);
     bool get_heatmap_contours() const { return heatmap_contours_; }
-    // The colour scale in use now, kPa (auto or fixed).
-    double get_heatmap_range_now() const;
 
     // --- Interaction (positions in Godot world space) ---
     bool grab(int p_id, const Vector3& p_world_point);
@@ -208,7 +206,6 @@ public:
     // The outline excise_fusiform() would cut (world space, closed), for a preview.
     PackedVector3Array get_fusiform_outline(const Vector3& p_tip_a, const Vector3& p_tip_b) const;
     bool undo_excise();
-    int get_excision_count() const { return sheet_ ? sheet_->excision_count() : 0; }
     void set_ellipse_ratio(double p_ratio) { ellipse_ratio_ = p_ratio < 1.0 ? 1.0 : p_ratio; }
     double get_ellipse_ratio() const { return ellipse_ratio_; }
     void set_tip_angle_deg(double p_deg) { tip_angle_deg_ = p_deg; }
@@ -275,7 +272,6 @@ public:
     bool add_lesion(const Vector3& p_world_point);  // diameter = lesion_diameter
     bool undo_lesion();
     void clear_lesions();
-    int get_lesion_count() const { return sheet_ ? static_cast<int>(sheet_->lesions().size()) : 0; }
     void set_lesion_diameter(double p_mm) { lesion_diameter_ = p_mm > 0.5 ? p_mm : 0.5; }
     double get_lesion_diameter() const { return lesion_diameter_; }
     // Type of the next lesion (drawing only): 0 nodular BCC, 1 SCC, 2 melanoma.
@@ -303,7 +299,7 @@ public:
     // Re-tie a suture with a new tightness (same meaning as above).
     bool set_suture_tightness(int p_id, double p_tightness);
 
-    // --- Stitching by hand (M11) ---
+    // --- Stitching by hand ---
     // A stitch from entry to exit with the first throw of a surgeon's knot
     // laid loosely (no tension). Returns its id, or -1 if a point is not on skin.
     int stitch(const Vector3& p_entry, const Vector3& p_exit);
@@ -312,16 +308,14 @@ public:
     // the hand both ways, down to what the knot held when the grab began.
     bool set_suture_pull(int p_id, double p_newtons);
     // The hand has drawn p_mm of thread through the knot since it took hold
-    // (the loop shortens by half: a 1:2 pulley; see Simulation).
+    // (the loop shortens by as much; see Simulation::set_suture_drawn).
     bool set_suture_drawn(int p_id, double p_mm);
     // Let go: the knot keeps what the pull gained.
     bool release_suture_pull(int p_id);
-    // Let go and finish the knot: the remaining throws, square.
+    // Let go and tie the knot off (the two locking throws, square).
     bool lock_suture(int p_id);
-    // Lay the next throw to side +1 or -1 (see get_threads: side of the
-    // wound, along entry -> exit). 0 = square so far, 1 = granny, -1 = refused.
-    int throw_suture(int p_id, int p_side);
-    bool unthrow_suture(int p_id);  // undo the last throw
+    // Undo of lock_suture: the knot is loose again, the loop as it is.
+    bool unlock_suture(int p_id);
     // The finger holds the long tail's end at a world point, lifted p_height_mm
     // off the skin; release lets it fall.
     void set_thread_hold(int p_id, const Vector3& p_world_point, double p_height_mm);
@@ -329,7 +323,7 @@ public:
     // The drawn threads, one Dictionary per suture: id, loop and tails
     // (PackedVector3Array, world, lifted to their height above the skin) with
     // loop_heights / tail_heights (mm), knot, tail_end (world), long_tail_mm
-    // (the long tail's length), throws, square.
+    // (the long tail's length), locked.
     Array get_threads() const;
     // Swap one suture's thread for another USP size.
     bool set_suture_thread_of(int p_id, int p_usp_size);
@@ -425,10 +419,9 @@ private:
     // _process. Where the finger holds a long tail's end (sheet mm + height).
     std::map<int, skinsim::SutureThread> threads_;
     std::map<int, Eigen::Vector3d> thread_holds_;
-    // Each thread's knot (throws, square) as update_threads last read it, so
+    // Whether each thread's knot is locked, as update_threads last read it, so
     // get_threads (every frame, for drawing) need not call suture_info again.
-    struct ThreadKnot { int throws = 1; bool square = true; };
-    std::map<int, ThreadKnot> thread_knots_;
+    std::map<int, bool> thread_locked_;
     void update_threads(double p_dt);
     skinsim::ContactParams contact_params_;
     int iterations_per_frame_ = 5;

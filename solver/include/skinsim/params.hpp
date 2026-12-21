@@ -32,7 +32,7 @@ struct TissueParams {
     // Stiffness of the attachment to the underlying base, per unit of skin
     // area: force per area per displacement. sqrt(mu*thickness / tether) is the
     // distance over which a local pull spreads out
-    // (defaults: sqrt(0.05*2 / 0.001) = 10 mm). Undermining lowers this (M6).
+    // (defaults: sqrt(0.05*2 / 0.001) = 10 mm). Undermining lowers this.
     double tether_stiffness = 0.001;  // N/mm^3 (= 1 kPa/mm)
 
     // Hold the outer edge of the sheet fixed (the sheet is a window into a

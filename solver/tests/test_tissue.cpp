@@ -1,4 +1,5 @@
-// Tests for M6: GOH collagen fibres, in-vivo prestretch, undermining.
+// Tests for the tissue model beyond the isotropic membrane: GOH collagen
+// fibres, in-vivo prestretch and undermining.
 
 #include <doctest/doctest.h>
 

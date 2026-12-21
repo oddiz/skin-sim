@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "skinsim/cuts.hpp"  // point_segment_distance
 #include "skinsim/simulation.hpp"
 
 namespace skinsim {
@@ -103,10 +104,8 @@ const std::vector<std::vector<MaterialPoint>>& Simulation::rest_polyline_points(
     auto on_lip = [&](const Eigen::Vector2d& X, const std::vector<int>& edges) {
         for (int k : edges) {
             const Edge& e = mesh_.cut_edges[k];
-            const Eigen::Vector2d P = mesh_.rest_positions.col(e[0]), f = mesh_.rest_positions.col(e[1]) - P;
-            const double len2 = f.squaredNorm();
-            const double t = len2 > 0.0 ? std::clamp((X - P).dot(f) / len2, 0.0, 1.0) : 0.0;
-            if ((P + t * f - X).squaredNorm() < kOn * kOn) return true;
+            if (point_segment_distance(X, mesh_.rest_positions.col(e[0]), mesh_.rest_positions.col(e[1])) < kOn)
+                return true;
         }
         return false;
     };

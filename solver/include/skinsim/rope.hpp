@@ -110,7 +110,7 @@ public:
         Eigen::Vector2d hole_a, hole_b;  // needle entry / exit, current, mm
         double slack = 0.0;              // the loop's slack, mm (SutureInfo::slack)
         double slid = 0.0;               // thread drawn through the knot so far, mm
-        int throws = 1;                  // 3 = locked: tails trimmed
+        bool locked = false;             // knot tied off: tails trimmed
         bool held = false;               // the finger holds the long tail's end...
         Eigen::Vector3d hold;            // ...here (x, y on the sheet, z = height)
     };

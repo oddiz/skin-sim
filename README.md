@@ -199,7 +199,7 @@ Incisions are stored in rest (tissue) coordinates, so you can cut skin that is
 being pulled. They stay one element away from the pinned outer border, and a
 stroke starting within ~2 mm of an existing cut snaps onto it, so flap limbs join cleanly.
 
-### Stitching by hand (M11)
+### Stitching by hand
 
 A stitch is placed, tightened by hand and tied off: **place** (needle in,
 needle out), **tighten** (pull the thread), **let go** (the knot is tied).
@@ -210,7 +210,7 @@ The step tracker in the Suture panel shows where the selected stitch is.
 - **Tighten.** Pulling the thread's end draws thread through the first
   throw: every mm the finger moves away from the knot (measured on the skin,
   whatever the zoom) is a mm of thread, and the loop shortens by as much
-  (1:1; a 1:2 pulley felt too slow): the slack goes first, then the gap
+  (1:1): the slack goes first, then the gap
   closes at about the finger's speed. The tension is whatever the skin
   resists with: small while the edges come together, then rising quickly
   once they meet and the tissue in the loop is squeezed (in the default
@@ -234,7 +234,7 @@ and never pushes on the skin, so the skin's mechanics stay exactly those of the
 suture model below. Phones give a tick every 0.5 N and a tap when the edges
 meet.
 
-Scripted demos, scenario probes and older code still tie finished knots at a
+Scripted demos and scenario probes tie finished knots at once, at a
 given **knot tightness**, relative to the two bites (entry and exit distances
 from the incision): at 0% the thread is exactly their sum, so the edges just
 meet; +20% ties it 20% shorter, squeezing the tissue in the loop; negative
@@ -242,7 +242,8 @@ leaves it loose. Pulling by hand stores its result the same way.
 Each bite pulls on a strip of dermis from the needle hole to the wound edge
 ("Bite strip width", default 2 mm), not on a single point, so the stress around
 the needle holes is finite and settles as the mesh is refined.
-### Suture strength and labels (M9)
+
+### Suture strength and labels
 
 Each suture has a thread size (USP 7-0 to 2-0, picked in the panel; 4-0 by
 default). A thread snaps when its tension exceeds its knot-pull strength: the
@@ -300,7 +301,7 @@ Wrinkling below); real skin would also bulge (evert). Over-tight knots (beyond
 ~20%) impose very large strains on the tissue in the loop, so their tension and
 compression are still high: trust the sign and the location, not the magnitude.
 
-## Lesion excision and defect closure (M7)
+## Lesion excision and defect closure
 
 Mark a lesion, then design its excision with the Excise tool: drag from one tip
 of the fusiform (elliptical) excision to the other, ideally along the RSTL.
@@ -316,9 +317,9 @@ through it (the lesion is outlined in red). Prestressed skin retracts, so the
 defect opens wider than the skin removed; close it with sutures. The heatmap's
 "min principal stress" shows where the closure squeezes the skin: at the ends of
 an ellipse that is too short or too blunt. That is where real skin would pucker
-into a dog-ear; the "excess skin" heatmap (M8) shows how much skin bunches up there.
+into a dog-ear; the "excess skin" heatmap shows how much skin bunches up there.
 
-## Local flaps (M10, catalogue)
+## Local flaps
 
 Mark a lesion, pick a flap in the Flap panel, then drag with the Flap tool
 from the lesion outward, towards where the flap should come from. While you
@@ -540,7 +541,7 @@ The colours are computed per pixel on the graphics card: the stress's place
 on the scale is passed with each vertex and a small shader looks it up in a
 colour ramp and draws the contour lines.
 
-## Wrinkling (M8)
+## Wrinkling
 
 A membrane has no bending stiffness: pushed together in its plane, real skin
 does not shorten like a block of rubber, it buckles out of the plane into
@@ -594,7 +595,7 @@ in `solver/include/skinsim/wrinkling.hpp`.
   for a suture to fail.
 - Friction between the lips; calibration against measured skin properties.
 
-## Tissue model (M6)
+## Tissue model
 
 The skin is an incompressible membrane: an isotropic strain-stiffening matrix
 (Demiray) plus one family of collagen fibres along the relaxed skin tension lines

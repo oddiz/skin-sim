@@ -79,11 +79,10 @@ struct SutureInfo {
     double tension = 0.0;      // in the thread itself: force / 2 (the loop crosses the wound twice), N
     double strength = 0.0;     // the thread's knot-pull breaking strength, N (0 = unbreakable)
     double load = 0.0;         // tension / strength: 1 = at breaking point (0 if unbreakable)
-    // The knot (see add_loose_suture): throws laid so far, 1 = the surgeon's
-    // first (double) throw, 3 = locked. square = every throw laid to the
-    // opposite side from the one before (false: a granny knot).
-    int throws = 3;
-    bool square = true;
+    // The knot (see add_loose_suture): false while only the surgeon's first
+    // (double) throw is laid, loose; true once tied off with the two locking
+    // throws (a square knot).
+    bool locked = true;
     double pull = 0.0;      // the hand's tension in the thread right now, N (0 = not pulled)
     double lip_gap = -1.0;  // distance between the wound edges the two bites reach, mm (-1 = unknown)
     double slack = 0.0;     // loop longer than the distance it spans, mm (0 = taut)
@@ -108,7 +107,7 @@ struct SutureRecord {
     Eigen::Vector2d rest_a, inside_a, rest_b, inside_b;
     double tightness = 0.0;
     int thread = 0;
-    std::vector<int> sides = {+1, -1, +1};  // the side each throw was laid to (size = throws)
+    bool locked = true;
     double slid = 0.0;
 };
 
@@ -211,7 +210,7 @@ public:
     // Re-tie an existing suture with a new tightness.
     bool set_suture_tightness(int id, double tightness);
 
-    // --- stitching by hand (M11) ---
+    // --- stitching by hand ---
     // A stitch placed with the first throw of a surgeon's knot laid loosely:
     // the loop is SutureParams::loose_slack x (bite a + bite b) longer than
     // the distance it spans, so it carries no tension until pulled.
@@ -231,22 +230,17 @@ public:
     bool release_suture_pull(int id);
     // The hand holds the thread and has drawn `mm` of it through the knot
     // since it took hold (the app's gesture: the finger's travel, in mm on
-    // the skin). The loop shortens by as much, 1:1 (the user's choice: a
-    // 1:2 pulley, half, felt too slow): the slack goes first, then the gap
-    // closes at about the hand's speed, and the tension is whatever the skin
-    // resists with. Giving thread back (less mm) lengthens the loop again, but never
+    // the skin). The loop shortens by as much (1:1): the slack goes first,
+    // then the gap closes at about the hand's speed, and the tension is
+    // whatever the skin resists with. Giving thread back (less mm) lengthens the loop again, but never
     // past what it was when the hand took hold. Let go: release_suture_pull.
     bool set_suture_drawn(int id, double mm);
-    // Let go and lay the remaining throws, alternating: a locked square knot.
+    // Let go and tie the knot off with the two locking throws (square).
     // A locked knot can still be pulled tighter (and let go again).
     bool lock_suture(int id);
-    // Lay the next throw (up to 3) to `side` (+1 or -1, the side of the wound
-    // the thread was drawn over to). It stops any pull. Returns 0 if the knot
-    // is square so far, 1 if this throw went to the same side as the one
-    // before (a granny knot), -1 if refused (no such suture, or locked).
-    int add_suture_throw(int id, int side);
-    // Take the last throw back (undo); the first throw stays. False if none.
-    bool remove_suture_throw(int id);
+    // Take the locking throws back off (undo of lock_suture): the knot holds
+    // the same loop length, but counts as loose again.
+    bool unlock_suture(int id);
     // Swap a suture's thread for another size (same tightness, same bites).
     bool set_suture_thread(int id, int thread);
     // Snapshot of a suture, and tying it again from one (with its old id if
@@ -396,7 +390,7 @@ private:
         int thread = 0;            // USP size, 0 = unbreakable
         Bite bite_a, bite_b;       // derived from a, b and the mesh
         double rest_length = 0.0;  // derived from the bites and tightness
-        std::vector<int> sides = {+1, -1, +1};  // side of each throw laid (size = throws)
+        bool locked = true;        // tied off (see SutureInfo::locked)
         double pull = 0.0;         // the hand's tension, N
         double slid = 0.0;         // thread drawn through the knot so far, mm
         double grab_L = -1.0;      // loop length when the hand took hold (-1 = not held)

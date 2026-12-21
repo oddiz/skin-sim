@@ -111,7 +111,7 @@ TEST_CASE("suture thread: thread drawn through the knot lengthens the long tail;
     CHECK(t.long_tail_length() == doctest::Approx(tail0 + 6.0));
     CHECK(t.tail_end().z() < 0.5);
 
-    in.throws = 3;
+    in.locked = true;
     for (int f = 0; f < 60; ++f) t.update(in, 1.0 / 60.0);
     CHECK(t.long_tail_length() == doctest::Approx(SutureThread::kEar));
     for (const V3& p : t.tails()) CHECK((p - t.knot()).norm() < SutureThread::kEar + 0.5);

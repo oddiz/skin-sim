@@ -211,7 +211,7 @@ void Simulation::set_params(const TissueParams& params) {
 // volumes are equal). By the chain rule
 //   P = dW/dF = P_e(F_e) G^T,      K = M^T K_e(F_e) M,  M = G^T (x) I,
 // since vec(F G) = (G^T (x) I) vec(F) ("(x)" = Kronecker product).
-// With G = I and no fibres this is exactly the plain M2/M3 material.
+// With G = I and no fibres this is exactly the plain isotropic material.
 
 void Simulation::update_material() {
     const double a = params_.fibre_angle * 3.14159265358979323846 / 180.0;
@@ -838,13 +838,12 @@ double Simulation::nearest_cut_point(const Eigen::Vector2d& X, Eigen::Vector2d& 
     W = X;
     double best = kInf;
     for (const Edge& e : mesh_.cut_edges) {
-        const Eigen::Vector2d A = rest_.segment<2>(2 * e[0]), AB = rest_.segment<2>(2 * e[1]) - A;
-        const double len2 = AB.squaredNorm();
-        const double t = len2 > 0.0 ? std::clamp((X - A).dot(AB) / len2, 0.0, 1.0) : 0.0;
-        const double d = (A + t * AB - X).norm();
+        const Eigen::Vector2d A = rest_.segment<2>(2 * e[0]), B = rest_.segment<2>(2 * e[1]);
+        double t = 0.0;
+        const double d = point_segment_distance(X, A, B, &t);
         if (d < best) {
             best = d;
-            W = A + t * AB;
+            W = A + t * (B - A);
         }
     }
     return best == kInf ? 0.0 : best;
@@ -956,7 +955,7 @@ void Simulation::rebuild_suture(Suture& s) const {
 // E is continuous with a continuous slope at s = L, and convex, so Newton and
 // the line search handle the switch between slack and taut.
 //
-// Pulling a stitch tight (M11). While the hand pulls the thread with tension
+// Pulling a stitch tight. While the hand pulls the thread with tension
 // P, the thread slides through the knot: the loop closes with force 2P (it
 // crosses the wound twice), whatever its tied length, as long as the knot
 // slides. It stops sliding where the spring k (s - L) alone would pull harder
@@ -1062,7 +1061,7 @@ bool Simulation::make_suture_loose(int id) {
     auto it = sutures_.find(id);
     if (it == sutures_.end()) return false;
     Suture& su = it->second;
-    su.sides = {+1};  // the first throw only; by convention its long tail lies on the exit's side
+    su.locked = false;  // the first throw only
     su.pull = 0.0;
     su.slid = 0.0;
     const double s = (strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_)).norm();
@@ -1114,28 +1113,14 @@ bool Simulation::lock_suture(int id) {
     auto it = sutures_.find(id);
     if (it == sutures_.end()) return false;
     release_suture_pull(id);
-    Suture& su = it->second;
-    while (su.sides.size() < 3) su.sides.push_back(-su.sides.back());  // alternating: square
+    it->second.locked = true;
     return true;
 }
 
-int Simulation::add_suture_throw(int id, int side) {
+bool Simulation::unlock_suture(int id) {
     auto it = sutures_.find(id);
-    if (it == sutures_.end() || it->second.sides.size() >= 3) return -1;
-    Suture& su = it->second;
-    ratchet(su);
-    su.pull = 0.0;
-    wake();
-    side = side >= 0 ? +1 : -1;
-    const bool granny = side == su.sides.back();
-    su.sides.push_back(side);
-    return granny ? 1 : 0;
-}
-
-bool Simulation::remove_suture_throw(int id) {
-    auto it = sutures_.find(id);
-    if (it == sutures_.end() || it->second.sides.size() <= 1) return false;
-    it->second.sides.pop_back();
+    if (it == sutures_.end()) return false;
+    it->second.locked = false;
     return true;
 }
 
@@ -1230,9 +1215,7 @@ std::vector<SutureInfo> Simulation::suture_info() const {
         info.tension = 0.5 * info.force;  // the loop crosses the wound twice
         info.strength = thread_strength(su.thread);
         info.load = info.strength > 0.0 ? info.tension / info.strength : 0.0;
-        info.throws = static_cast<int>(su.sides.size());
-        info.square = true;
-        for (size_t i = 1; i < su.sides.size(); ++i) info.square = info.square && su.sides[i] != su.sides[i - 1];
+        info.locked = su.locked;
         info.pull = su.pull;
         // A thread the hand is pulling is taut, whatever length the knot
         // has taken up so far (it is drawn through as the hand pulls).
@@ -1271,11 +1254,8 @@ bool Simulation::nearest_lip_point(const Eigen::Vector2d& point, double max_dist
     double best = max_distance;
     bool found = false;
     for (const auto& [edge, tri] : lip_triangle_) {
-        const Eigen::Vector2d a = x_.segment<2>(2 * edge[0]), b = x_.segment<2>(2 * edge[1]);
-        const Eigen::Vector2d ab = b - a;
-        const double len2 = ab.squaredNorm();
-        const double t = len2 > 0.0 ? std::clamp((point - a).dot(ab) / len2, 0.0, 1.0) : 0.0;
-        const double d = (a + t * ab - point).norm();
+        double t = 0.0;
+        const double d = point_segment_distance(point, x_.segment<2>(2 * edge[0]), x_.segment<2>(2 * edge[1]), &t);
         if (d < best) {
             best = d;
             found = true;
@@ -1309,11 +1289,9 @@ bool Simulation::opposite_lip_point(const MaterialPoint& p, MaterialPoint& out) 
     double best = -1.0;
     for (const auto& [edge, tri] : lip_triangle_) {
         const Eigen::Vector2d A = rest_.segment<2>(2 * edge[0]), B = rest_.segment<2>(2 * edge[1]);
-        const Eigen::Vector2d AB = B - A;
-        const double len2 = AB.squaredNorm();
-        if (!(len2 > 0.0)) continue;
-        const double t = std::clamp((X - A).dot(AB) / len2, 0.0, 1.0);
-        if ((A + t * AB - X).norm() > 1e-7 * mean_edge_) continue;  // not through X
+        if (!((B - A).squaredNorm() > 0.0)) continue;
+        double t = 0.0;
+        if (point_segment_distance(X, A, B, &t) > 1e-7 * mean_edge_) continue;  // not through X
         if ((t < 1.0 - 1e-12 && uses(edge[0])) || (t > 1e-12 && uses(edge[1]))) continue;
         MaterialPoint q;
         q.triangle = tri;
@@ -1348,7 +1326,7 @@ bool Simulation::suture_record(int id, SutureRecord& out) const {
     out.id = id;
     out.tightness = su.tightness;
     out.thread = su.thread;
-    out.sides = su.sides;
+    out.locked = su.locked;
     out.slid = su.slid;
     out.rest_a = point_at(su.a, rest_);
     out.rest_b = point_at(su.b, rest_);
@@ -1372,7 +1350,7 @@ int Simulation::restore_suture(const SutureRecord& r) {
     Suture s;
     s.tightness = r.tightness;
     s.thread = thread_strength(r.thread) > 0.0 ? r.thread : 0;
-    if (!r.sides.empty()) s.sides = r.sides;
+    s.locked = r.locked;
     s.slid = r.slid;
     if (!locate_rest(r.rest_a, r.inside_a, s.a) || !locate_rest(r.rest_b, r.inside_b, s.b)) return -1;
     rebuild_suture(s);  // this mesh: new bite strips, same tissue

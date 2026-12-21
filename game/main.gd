@@ -1,3 +1,4 @@
+class_name Main
 extends Node3D
 ## Main scene logic: touch/mouse input -> grabs, incisions and sutures,
 ## camera framing, HUD.
@@ -59,55 +60,8 @@ extends Node3D
 ## fits the skin in the window.
 ##
 ## The user interface around the skin (tool rail, panels, hints) is built by
-## ui/app_shell.gd; this script handles the skin: input, tools, undo, demos.
-##
-## Command-line options (everything after a lone "--" goes to the game):
-##   --screenshot <path.png>   save a screenshot after a moment, then quit
-##     [--frames N]            after N frames (default 120)
-##   --ui-scale <x>            size of the interface (default: the screen's
-##                             pixel density, e.g. 3 on a phone)
-##   --open <panel>            open tissue | view | help | sheet | sheet-full
-##   --tool <n>                pick a tool (0 grab .. 13 erase: main.Tool)
-##   --mode plan               start in the Plan mode
-##   --scenario <n>            start teaching case n (1-based, game/scenarios)
-##     [--approach] [--check]  draw its suggested approach / check the closure
-##   --probe-scenario <n>      carry out case n's suggested approach in the
-##                             simulator, print reference values, quit
-##   --demo-lesions [--margins]  one lesion of each type (BCC, SCC, melanoma)
-##                             [then margins: 4 mm tapped, 6 mm dragged, 10 mm]
-##   --demo-plan               draw one of each planning shape, cut through
-##                             them and pull the wound open (for checks)
-##   --look <n>                visual style (0 classic, 1 illustration, 2 realistic = default, 3 game)
-##   --plain                   demos leave the colour map off
-##   --zoom <x>                screenshots: zoom in x times on the middle
-##   --demo-pull               grab the centre and pull it 15 mm right (for checks)
-##   --demo-cut                cut a 30 mm vertical incision, then pull its
-##                             right lip 8 mm right so it gapes (for checks)
-##   --demo-flap [--flap-type N]  mark a lesion, raise a flap to its right
-##                             (N: skinsim FlapType, 0..10; default 2,
-##                             rhomboid), tie its key sutures; tension map
-##   --demo-snap               close a cut with three 6-0 sutures and pull hard:
-##                             they snap, worst first (for checks)
-##   --demo-suture             cut, close with three sutures (3 mm bites, the
-##                             middle one tied 30% tight), then pull the right
-##                             side; heatmap on (for checks)
-##   --demo-stitch [--stitch-stage N]  a stitch tied by hand with the real
-##                             gestures: 0 placed (loose), 1 pulling (held),
-##                             2 eased back (held), 3 let go: tied, 4 taken
-##                             hold of again and pulled tighter (default),
-##                             5 then fiddled with, grab after grab, and cut
-##                             (frame times: --frames 2400); prints each step
-##   --demo-m6                 prestressed skin: an incision across the RSTL
-##                             gapes by itself; one side undermined; max
-##                             principal stress heatmap (for checks)
-##   --demo-excise             a 6 mm lesion, fusiform excision along the
-##                             RSTL with a 2 mm margin, closed with five
-##                             sutures; min principal stress heatmap (for checks)
-##   --demo-nav                two fingers: pinch out (zoom in) and pan, with
-##                             the Cut tool on; prints what happened (for checks)
-##   --demo-wrinkle            a short, blunt ellipse (1.5:1, 90 degree tips)
-##                             excised and closed: dog-ears at both ends;
-##                             excess skin heatmap (for checks)
+## ui/app_shell.gd; this script handles the skin: input, tools and undo.
+## Command-line options (demos, checks, screenshots, benchmarks): demos.gd.
 
 enum Tool { GRAB, CUT, SUTURE, UNDERMINE, LESION, EXCISE, FLAP, MARK, LINE, RECT, CIRCLE, RULER, ANGLE, ERASE, MARGIN }
 ## The Plan tools that draw a shape by dragging.
@@ -128,9 +82,6 @@ var _blood := 0.0
 ## Game-style effects (game/fx/feedback.gd), drawn over the 3D view.
 var fx: Feedback
 var _measuring := false
-var _bench_gpu := 0.0
-var _bench_cpu := 0.0
-var _bench_proc := 0.0
 var _panels_version := -1
 var _lesions: Array = []
 ## The current tool's settings (part of ui; kept as a short name).
@@ -183,7 +134,7 @@ var _suture_start := Vector2.ZERO
 var _selected_suture := -1                # id, -1 = none
 var _pull_touch := -1                     # touch index holding a stitch's thread, -1 = none
 ## The thread being held: id, knot (where it was at the press, world),
-## start_mm (finger to knot at the press), tightness and throws (before: for
+## start_mm (finger to knot at the press), tightness and locked (before: for
 ## undo), n (the thread's tension, N), ticks (haptic steps given).
 var _pull := {}
 var _edges_met := {}                      # suture id -> tension (N) when its wound edges met
@@ -280,9 +231,9 @@ func _ready() -> void:
 	panel.release_grabs_requested.connect(release_all_grabs)
 	panel.hold_all_changed.connect(func(on: bool): hold_all = on)
 	ui.skin_type_changed.connect(func(i: int): look.set_skin_type(i))
-	var st := OS.get_cmdline_user_args().find("--skin-type")  # 1..6 (Fitzpatrick I-VI)
-	if st != -1 and st + 1 < OS.get_cmdline_user_args().size():
-		ui.show_skin_type(clampi(int(OS.get_cmdline_user_args()[st + 1]) - 1, 0, 5))
+	var skin_type := Demos.arg("--skin-type")  # 1..6 (Fitzpatrick I-VI)
+	if skin_type != "":
+		ui.show_skin_type(clampi(int(skin_type) - 1, 0, 5))
 	ui.cleared.connect(_on_cleared)
 	panel.pen_color_changed.connect(func(i: int): _pen_color = i)
 	panel.line_style_changed.connect(func(i: int): _line_style = i)
@@ -334,89 +285,12 @@ func _ready() -> void:
 	_build_drape()
 	sheet.mesh_rebuilt.connect(_build_drape)  # the sheet's size may have changed
 
-	var args := OS.get_cmdline_user_args()
-	if args.has("--bench"):
-		# Run flat out: with vsync the GPU idles between frames, clocks down,
-		# and its timings swing widely.
-		DisplayServer.window_set_vsync_mode(DisplayServer.VSYNC_DISABLED)
-	var lk := args.find("--look")
-	# Default: Realistic (2).
-	apply_look(int(args[lk + 1]) if lk != -1 and lk + 1 < args.size() else 2)
-	if args.has("--demo-pull"):
-		_demo_pull()
-	if args.has("--demo-cut"):
-		_demo_cut()
-	if args.has("--demo-suture"):
-		_demo_suture()
-	if args.has("--demo-mark"):
-		_demo_mark()
-	if args.has("--demo-snap"):
-		_demo_snap()
-	if args.has("--demo-stitch"):
-		var ss := args.find("--stitch-stage")
-		_demo_stitch(int(args[ss + 1]) if ss != -1 and ss + 1 < args.size() else 4)
-	if args.has("--demo-flap"):
-		var t := args.find("--flap-type")
-		_demo_flap(int(args[t + 1]) if t != -1 and t + 1 < args.size() else 2)
-	if args.has("--demo-m6"):
-		_demo_m6()
-	if args.has("--demo-excise"):
-		_demo_excise()
-	if args.has("--demo-wrinkle"):
-		_demo_wrinkle()
-	if args.has("--demo-hook"):
-		_demo_hook()
-	if args.has("--demo-nav"):
-		_demo_nav()
-	if args.has("--demo-swipe"):
-		_demo_swipe()
-	var md := args.find("--mode")
-	if md != -1 and md + 1 < args.size():
-		set_planning(args[md + 1] == "plan")
-	if args.has("--demo-plan"):
-		_demo_plan()
-	if args.has("--demo-lesions"):
-		_demo_lesions()
-	if args.has("--cases"):  # for screenshots: the scenario picker
-		ui.scenario_card.show_picker()
-	var sc := args.find("--scenario")  # 1-based
-	if sc != -1 and sc + 1 < args.size():
-		start_scenario(int(args[sc + 1]) - 1)
-		if scenario != null and args.has("--approach"):  # for screenshots
-			scenario.draw_approach(self)
-		if scenario != null and args.has("--check"):
-			for _f in 60:
-				await get_tree().process_frame
-			check_closure()
-		if scenario != null and args.has("--card-test"):  # list, back, hide, Cases
-			var c := ui.scenario_card
-			c.show_picker()
-			await get_tree().process_frame
-			c.show_case(scenario, true)
-			c.visible = false
-			c.toggle()
-			print("card-test: visible %s, list %s, result kept %s" % [c.visible, c._picking, not c._last_report.is_empty()])
-	var pr := args.find("--probe-scenario")
-	if pr != -1 and pr + 1 < args.size():
-		var s := Scenario.make(int(args[pr + 1]) - 1)
-		if s != null:
-			await s.probe(self)
-		get_tree().quit()
-	var o := args.find("--open")  # for screenshots: --open tissue | view | help
-	if o != -1 and o + 1 < args.size():
-		ui.open_panel(args[o + 1])
-	var tl := args.find("--tool")  # for screenshots: --tool 2 (suture)...
-	if tl != -1 and tl + 1 < args.size():
-		_set_tool(int(args[tl + 1]))
-	var i := args.find("--screenshot")
-	if i != -1 and i + 1 < args.size():
-		_save_screenshot_and_quit(args[i + 1])
+	apply_look(int(Demos.arg("--look", "2")))  # default: Realistic
 
-
-## Demos turn a colour map on at the end; --plain keeps the plain skin
-## (for screenshots of the looks).
-func _demo_map(i: int) -> void:
-	sheet.heatmap = 0 if OS.get_cmdline_user_args().has("--plain") else i
+	var demos := Demos.new()
+	demos.main = self
+	add_child(demos)
+	demos.run()
 
 
 ## The plane around the skin (drape or background): a large frame with a
@@ -459,11 +333,10 @@ func apply_look(i: int) -> void:
 	overlay.lesions_in_skin = look.draws_lesions()
 	# For performance tests, override the look's anti-aliasing:
 	# --msaa 0 / 1 (2x) / 2 (4x), --fxaa.
-	var args := OS.get_cmdline_user_args()
-	var ms := args.find("--msaa")
-	if ms != -1 and ms + 1 < args.size():
-		get_viewport().msaa_3d = int(args[ms + 1]) as Viewport.MSAA
-	if args.has("--fxaa"):
+	var msaa := Demos.arg("--msaa")
+	if msaa != "":
+		get_viewport().msaa_3d = int(msaa) as Viewport.MSAA
+	if Demos.flag("--fxaa"):
 		get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 	ui.show_effects(look.effects_default)
 	fx.enabled = look.effects_default
@@ -775,10 +648,9 @@ func _apply_ui_scale() -> void:
 	if OS.get_name() == "Windows" or OS.get_name() == "Linux":
 		# These report 1 here; the DPI says how dense the screen is.
 		scale = DisplayServer.screen_get_dpi() / 96.0
-	var args := OS.get_cmdline_user_args()
-	var i := args.find("--ui-scale")
-	if i != -1 and i + 1 < args.size():
-		scale = float(args[i + 1])
+	var forced := Demos.arg("--ui-scale")
+	if forced != "":
+		scale = float(forced)
 	scale = clampf(scale, 1.0, 4.0)
 	var logical := Vector2i((Vector2(w.size) / scale).round())
 	if w.content_scale_mode != Window.CONTENT_SCALE_MODE_CANVAS_ITEMS or w.content_scale_size != logical:
@@ -1022,7 +894,7 @@ func _try_start_pull(index: int, pos: Vector2) -> bool:
 	var k0: Vector3 = th.knot
 	k0.y = 0.0
 	_pull = {"id": su.id, "knot": k0, "start_mm": _screen_to_sheet_plane(pos).distance_to(k0),
-		"tightness": su.tightness, "throws": su.throws, "n": 0.0, "ticks": 0}
+		"tightness": su.tightness, "locked": su.locked, "n": 0.0, "ticks": 0}
 	_move_pull(pos)
 	return true
 
@@ -1055,7 +927,7 @@ func _move_pull(pos: Vector2) -> void:
 func _end_pull(cancelled: bool) -> void:
 	var id: int = _pull.get("id", -1)
 	var before: float = _pull.get("tightness", 0.0)
-	var throws_before: int = _pull.get("throws", 1)
+	var locked_before: bool = _pull.get("locked", false)
 	_pull_touch = -1
 	_pull = {}
 	if id < 0:
@@ -1072,10 +944,10 @@ func _end_pull(cancelled: bool) -> void:
 	var su := _suture_of(id)
 	if su.tightness <= before + 1e-6:
 		return  # let go without pulling: nothing changed
-	_history.append({"kind": "suture_pull", "id": id, "tightness": before, "throws": throws_before})
+	_history.append({"kind": "suture_pull", "id": id, "tightness": before, "locked": locked_before})
 	var th := _thread_of(id)
 	var at: Vector3 = th.knot if not th.is_empty() else (su.a + su.b) * 0.5
-	if su.throws < 3:
+	if not su.locked:
 		sheet.lock_suture(id)  # tied off: the two locking throws, square
 		fx.tie_pulse(at)
 		_haptic(25)
@@ -1091,7 +963,7 @@ func _stitch_ui(su: Dictionary) -> Dictionary:
 	if su.is_empty():
 		return {}
 	var holding: bool = _pull_touch != -1 and _pull.get("id", -1) == su.id
-	return {"id": su.id, "tied": su.throws >= 3, "holding": holding,
+	return {"id": su.id, "tied": su.locked, "holding": holding,
 		"n": _pull.get("n", 0.0) if holding else 0.0,
 		"max_n": _max_pull(su), "strength": su.strength_n, "tension": su.tension_n,
 		"gap": su.lip_gap_mm, "loop_kpa": su.loop_stress_kpa, "met": _edges_met.get(su.id, -1.0)}
@@ -1100,16 +972,6 @@ func _stitch_ui(su: Dictionary) -> Dictionary:
 ## A short buzz on phones (and in browsers that allow it); nothing on desktop.
 func _haptic(ms: int) -> void:
 	Input.vibrate_handheld(ms)
-
-
-## Scripts (demos, checks): a finished knot at once, as tied by an expert,
-## with the old knot tightness (0 = the edges just meet). Sheet mm.
-func _tie_finished(entry: Vector2, exit: Vector2, tightness: float) -> int:
-	var id := sheet.suture(sheet.to_global(Vector3(entry.x, 0, -entry.y)),
-		sheet.to_global(Vector3(exit.x, 0, -exit.y)), tightness)
-	if id >= 0:
-		_history.append({"kind": "suture", "id": id})
-	return id
 
 
 func _select_suture(id: int) -> void:
@@ -1424,9 +1286,8 @@ func _undo() -> void:
 			return
 		# Untie the locking throws laid when it was let go (none if it was
 		# already tied then).
-		while _suture_of(last.id).get("throws", 0) > last.throws:
-			if not sheet.unthrow_suture(last.id):
-				break
+		if not last.locked:
+			sheet.unlock_suture(last.id)
 		_select_suture(last.id)
 		_status = "Pull undone: the knot is as loose as before."
 	elif last.kind == "suture_cut":
@@ -1558,11 +1419,11 @@ func _hint(selected: Dictionary, lesions: Array) -> String:
 			return "Draw an incision: the skin opens behind the blade as you go."
 		Tool.SUTURE:
 			if _pull_touch != -1:
-				if not selected.is_empty() and selected.throws >= 3:
+				if not selected.is_empty() and selected.locked:
 					return "Pull further to tighten; it eases back only to the tension already tied. Let go to keep it."
 				return "Pull away to tighten, move back to ease off. Let go to tie the knot at this tension."
 			if not selected.is_empty():
-				if int(selected.throws) < 3:
+				if not selected.locked:
 					return "Drag the thread's end (ring) or its knot away from the wound to tighten; let go to tie the knot."
 				return "Stitch #%d: knot tied. Drag its knot to pull tighter; scissors cut it out; tap elsewhere to deselect." % selected.id
 			if sheet.get_cut_count() == 0 and sheet.get_flap_count() == 0:
@@ -1617,522 +1478,6 @@ func _sci(x: float) -> String:
 	return "%.1fe%d" % [x / pow(10.0, exponent), exponent]
 
 
-## One lesion of each type side by side: BCC 8 mm, SCC 8 mm, melanoma 10 mm.
-func _demo_lesions() -> void:
-	await get_tree().process_frame
-	var spots := [[0, 8.0, Vector2(-16, 0)], [1, 8.0, Vector2(0, 0)], [2, 10.0, Vector2(17, 0)]]
-	for s in spots:
-		sheet.lesion_kind = s[0]
-		sheet.lesion_diameter = s[1]
-		sheet.add_lesion(sheet.to_global(Vector3(s[2].x, 0, -s[2].y)))
-		_history.append({"kind": "lesion"})
-	sheet.lesion_kind = 0
-	sheet.lesion_diameter = 6.0
-	if not OS.get_cmdline_user_args().has("--margins"):
-		return
-	# Margins: a tap (4 mm), a drag out to 6 mm, a tap with 10 mm chosen.
-	for _f in 3:
-		await get_tree().process_frame  # lesion info reaches main
-	set_planning(true)
-	_set_tool(Tool.MARGIN)
-	await _gesture([Vector2(-16, 0)])
-	await _gesture([Vector2(0, 0), Vector2(0, 7.0), Vector2(0, 10.0)])  # 4 mm radius + 6
-	_margin_mm = 10.0
-	await _gesture([Vector2(17, 1)])
-	print("demo-lesions: margins %s" % [marks.map(func(m): return m.get("margin", -1.0))])
-
-
-## Plan mode: one of each shape (dotted line, dashed rectangle, circle, ruler,
-## 60 degree angle), then an incision through them, pulled open: the
-## markings must stop at the lips, and the ruler and angle show "now".
-func _demo_plan() -> void:
-	for _f in 5:  # let a screenshot's --zoom apply first
-		await get_tree().process_frame
-	set_planning(true)
-	_line_style = 2
-	_set_tool(Tool.LINE)
-	await _gesture([Vector2(-24, 10), Vector2(0, 11), Vector2(30, 11.5)])  # snaps level
-	_line_style = 1
-	_set_tool(Tool.RECT)
-	await _gesture([Vector2(-26, -14), Vector2(-12, -4)])
-	_line_style = 0
-	_set_tool(Tool.CIRCLE)
-	await _gesture([Vector2(14, -6), Vector2(20, -6)])
-	_set_tool(Tool.RULER)
-	await _gesture([Vector2(-4, 18), Vector2(26, 18)])
-	_set_tool(Tool.ANGLE)
-	await _gesture([Vector2(-2, -20), Vector2(18, -20)])
-	await _gesture([Vector2(5, 0), Vector2(4.2, -9.8)])  # about 60 degrees: snaps
-	print("demo-plan: %d markings: %s" % [marks.size(), ", ".join(marks.map(func(m): return m.kind))])
-	# Rub out the rectangle, then undo.
-	_set_tool(Tool.ERASE)
-	await _gesture([Vector2(-20, -17), Vector2(-20, -11)])
-	var after_erase := marks.size()
-	_undo()
-	print("demo-plan: erase rubbed out %d, undo brought back %d" % [5 - after_erase, marks.size() - after_erase])
-	set_planning(false)
-	_set_tool(Tool.CUT)
-	await _gesture([Vector2(8, -24), Vector2(8, 0), Vector2(8, 24)])
-	_set_tool(Tool.GRAB)
-	_touch(0, Vector2(13, 2), true)
-	await get_tree().process_frame
-	_drag(0, Vector2(21, 2))
-
-
-## One finger: down at the first point, through the others, up at the last
-## (one event per frame, like a real finger), in sheet mm.
-func _gesture(points: Array) -> void:
-	_touch(0, points[0], true)
-	await get_tree().process_frame
-	for k in range(1, points.size()):
-		var a: Vector2 = points[k - 1]
-		var b: Vector2 = points[k]
-		for j in range(1, 9):
-			_drag(0, a.lerp(b, j / 8.0))
-			await get_tree().process_frame
-	_touch(0, points[points.size() - 1], false)
-	await get_tree().process_frame
-
-
-## Swipe the tool bar starting on a button, then tap a button: the swipe must
-## scroll without switching tools, the tap must switch. Run at a phone size
-## (--resolution 390x844) so the bar is the sideways one.
-func _demo_swipe() -> void:
-	await get_tree().process_frame
-	await get_tree().process_frame
-	var scroll: ScrollContainer = ui._tool_scroll
-	var scale := get_window().content_scale_factor if get_window().content_scale_factor > 0 else 1.0
-	var to_window := func(p: Vector2) -> Vector2:  # UI coords -> window pixels
-		return get_viewport().get_final_transform() * p
-	var b: Control = ui._tool_buttons[1]
-	var start: Vector2 = to_window.call(b.get_global_rect().get_center())
-	var tool_before := tool
-	_mouse_button(start, true)
-	for k in 4:
-		await get_tree().process_frame
-		_mouse_motion(start + Vector2(-15.0 * (k + 1), 0), Vector2(-15, 0))
-	await get_tree().process_frame
-	_mouse_button(start + Vector2(-60, 0), false)
-	await get_tree().process_frame
-	var after_swipe := scroll.scroll_horizontal
-	for k in 30:
-		await get_tree().process_frame
-	print("swipe: scroll %d -> %d after coasting; tool %d -> %d (want unchanged)" \
-		% [after_swipe, scroll.scroll_horizontal, tool_before, tool])
-	# Tap the last tool (now in view).
-	var want := -1  # the last tool shown in this mode
-	for i in ui._tool_buttons.size():
-		if ui._tool_buttons[i].visible:
-			want = i
-	var last: Control = ui._tool_buttons[want]
-	var tap: Vector2 = to_window.call(last.get_global_rect().get_center())
-	_mouse_button(tap, true)
-	await get_tree().process_frame
-	_mouse_button(tap, false)
-	await get_tree().process_frame
-	print("tap: tool %d (want %d), scale %.2f" % [tool, want, scale])
-
-
-func _mouse_button(at: Vector2, pressed: bool) -> void:
-	var e := InputEventMouseButton.new()
-	e.button_index = MOUSE_BUTTON_LEFT
-	e.pressed = pressed
-	e.button_mask = MOUSE_BUTTON_MASK_LEFT if pressed else 0
-	e.position = at
-	e.global_position = at
-	Input.parse_input_event(e)
-
-
-func _mouse_motion(at: Vector2, rel: Vector2) -> void:
-	var e := InputEventMouseMotion.new()
-	e.button_mask = MOUSE_BUTTON_MASK_LEFT
-	e.position = at
-	e.global_position = at
-	e.relative = rel
-	Input.parse_input_event(e)
-
-
-## Inject the touch events a real screen (or emulated mouse) would produce,
-## so demos exercise the full input path, including screen->sheet conversion.
-func _touch(index: int, sheet_mm: Vector2, pressed: bool) -> void:
-	var touch := InputEventScreenTouch.new()
-	touch.index = index
-	touch.pressed = pressed
-	touch.position = _sheet_to_screen(sheet_mm)
-	Input.parse_input_event(touch)
-
-
-func _drag(index: int, sheet_mm: Vector2) -> void:
-	var drag := InputEventScreenDrag.new()
-	drag.index = index
-	drag.position = _sheet_to_screen(sheet_mm)
-	Input.parse_input_event(drag)
-
-
-## Solver coordinates (mm, y up) -> screen pixel. Godot's 3D z is the solver's -y.
-func _sheet_to_screen(p: Vector2) -> Vector2:
-	return camera.unproject_position(sheet.to_global(Vector3(p.x, 0, -p.y)))
-
-
-## Simulate a finger pressing the sheet centre and dragging 15 mm right.
-func _demo_pull() -> void:
-	await get_tree().process_frame  # let the camera settle on its first frame
-	_touch(0, Vector2.ZERO, true)
-	_drag(0, Vector2(15, 0))
-
-
-## Skin hooks: cut, grab the right lip and hold still until a hook is set,
-## let go (the hook keeps holding), then suture while it holds.
-func _demo_hook() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):
-		_drag(0, Vector2(0, -15 + k))
-	_touch(0, Vector2(0, 15), false)
-	await get_tree().process_frame
-	_set_tool(Tool.GRAB)
-	_touch(0, Vector2(4, -6), true)
-	_drag(0, Vector2(12, -6))
-	await get_tree().create_timer(HOOK_HOLD_S + 0.2).timeout
-	_touch(0, Vector2(12, -6), false)
-	_touch(0, Vector2(4, 6), true)
-	_drag(0, Vector2(12, 6))
-	_touch(0, Vector2(12, 6), false)  # a quick grab: released, no hook
-	_set_tool(Tool.SUTURE)
-	_touch(0, Vector2(-3, 6), true)
-	_drag(0, Vector2(3, 6))
-	_touch(0, Vector2(3, 6), false)
-	print("demo-hook: %d grabs, %d hooks" % [sheet.get_grab_info().size(), _hooks.size()])
-	if OS.get_cmdline_user_args().has("--tap-hook"):  # check: a tap on the hook lets it go
-		await get_tree().process_frame
-		_set_tool(Tool.GRAB)
-		_touch(0, Vector2(12, -6), true)
-		_touch(0, Vector2(12, -6), false)
-		await get_tree().process_frame
-		await get_tree().process_frame
-		print("after tap: %d grabs, %d hooks" % [sheet.get_grab_info().size(), _hooks.size()])
-	if OS.get_cmdline_user_args().has("--tap-hook-suture"):  # the same in another tool
-		await get_tree().process_frame
-		var sutures := sheet.get_suture_count()
-		_touch(0, Vector2(12, -6), true)
-		_touch(0, Vector2(12, -6), false)
-		await get_tree().process_frame
-		await get_tree().process_frame
-		print("after tap (Suture tool): %d grabs, %d hooks, sutures %d -> %d" % [
-			sheet.get_grab_info().size(), _hooks.size(), sutures, sheet.get_suture_count()])
-	if OS.get_cmdline_user_args().has("--release-button"):  # a mouse click on the top bar
-		await get_tree().process_frame
-		await get_tree().process_frame
-		var b: Button = ui._hooks_button
-		var at := b.get_global_rect().get_center()
-		print("release button: visible %s at %s" % [b.is_visible_in_tree(), at])
-		for pressed in [true, false]:
-			var click := InputEventMouseButton.new()
-			click.button_index = MOUSE_BUTTON_LEFT
-			click.pressed = pressed
-			click.position = at
-			click.global_position = at
-			Input.parse_input_event(click)
-			await get_tree().process_frame
-		await get_tree().process_frame
-		print("after button: %d grabs, %d hooks" % [sheet.get_grab_info().size(), _hooks.size()])
-
-
-## Draw a vertical incision through the centre with the scalpel, then grab
-## just right of it and pull right: the incision should gape.
-func _demo_cut() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):  # 1 mm per frame: the incision opens as it goes
-		_drag(0, Vector2(0, -15 + k))
-		await get_tree().process_frame
-	var pieces := _cut_pieces
-	_touch(0, Vector2(0, 15), false)
-	await get_tree().process_frame  # the release is handled
-	print("demo-cut: %d live pieces, %d undo step(s), %.1f ms per re-mesh" % [
-		pieces, sheet.get_cut_count(), sheet.get_last_cut_ms()])
-	_set_tool(Tool.GRAB)
-	_touch(0, Vector2(3, 0), true)
-	_drag(0, Vector2(11, 0))
-
-
-## Cut, close it with three sutures (needle 3 mm either side of the wound,
-## the middle one tied 30% tight), then pull the right side away: the
-## sutures hold the wound closed. Von Mises heatmap on.
-func _demo_suture() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):
-		_drag(0, Vector2(0, -15 + k))
-	_touch(0, Vector2(0, 15), false)
-	await get_tree().process_frame
-	_set_tool(Tool.SUTURE)
-	for y in [-8.0, 0.0, 8.0]:
-		_tie_finished(Vector2(-3, y), Vector2(3, y), 0.3 if y == 0.0 else 0.0)
-		await get_tree().process_frame
-	_set_tool(Tool.GRAB)
-	_touch(0, Vector2(8, 0), true)
-	_drag(0, Vector2(15, 0))
-	_demo_map(2)
-	ui.refresh()
-
-
-## Lesion in the middle, a flap of the given type harvested to its right,
-## key sutures tied with 4-0 (for checks and screenshots).
-func _demo_flap(type: int) -> void:
-	await get_tree().process_frame
-	sheet.flap_type = type
-	ui.refresh()
-	_set_tool(Tool.LESION)
-	_touch(0, Vector2(0, 0), true)
-	_touch(0, Vector2(0, 0), false)
-	await get_tree().process_frame
-	_set_tool(Tool.FLAP)
-	# --flap-plan: draw the design with the marker first, then cut along it
-	# (the markings then lie exactly on the incisions).
-	var passes := 2 if OS.get_cmdline_user_args().has("--flap-plan") else 1
-	for p in passes:
-		panel.flap_plan_only = passes == 2 and p == 0
-		_touch(0, Vector2(0, 0), true)
-		await get_tree().process_frame
-		_drag(0, Vector2(12, 0))
-		await get_tree().process_frame
-		_touch(0, Vector2(12, 0), false)
-		await get_tree().process_frame
-	panel.flap_plan_only = false
-	# Let the defect open (prestress) before pulling the flap in.
-	for _frame in 30:
-		await get_tree().process_frame
-	_tie_key_sutures()
-	_demo_map(1)
-	ui.refresh()
-
-
-## Draw a planning line with the pen, then pull the skin: the line stretches
-## with it (for checks).
-func _demo_mark() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.MARK)
-	# One event per frame, like a real finger (Godot merges drags that
-	# arrive in the same frame).
-	_touch(0, Vector2(-20, -10), true)
-	for k in range(1, 41):
-		await get_tree().process_frame
-		_drag(0, Vector2(-20 + k, -10 + 6.0 * sin(k / 6.0)))
-	await get_tree().process_frame
-	_touch(0, Vector2(20, -10 + 6.0 * sin(40 / 6.0)), false)
-	await get_tree().process_frame
-	print("demo-mark: %d marks after the pen stroke" % marks.size())
-	# A long straight line (2 points only) and a ring: then cut through all
-	# three and pull the wound open. The marks must stop at the lips, not
-	# bridge the wound, and the straight line must bend with the skin.
-	marks.append({"rest": PackedVector2Array([Vector2(-30, 6), Vector2(30, 6)]), "color": 1})
-	var ring := PackedVector2Array()
-	for k in 33:
-		ring.append(Vector2(8, 0) + 6.0 * Vector2.from_angle(TAU * k / 32.0))
-	marks.append({"rest": ring, "color": 2})
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(4, -18), true)
-	for k in range(1, 37):
-		await get_tree().process_frame
-		_drag(0, Vector2(4, -18 + k))
-	await get_tree().process_frame
-	_touch(0, Vector2(4, 18), false)
-	await get_tree().process_frame
-	_set_tool(Tool.GRAB)
-	_touch(0, Vector2(10, -2), true)
-	await get_tree().process_frame
-	_drag(0, Vector2(20, -6))
-
-
-## A stitch tied by hand, with the same touch gestures a finger makes:
-## cut (the prestressed skin gapes), place a stitch across the middle,
-## pull its thread away from the wound, ease back, let go (the knot is
-## tied), then take hold of the knot and pull it tighter. Stops after
-## `stage` (0 placed, 1 pulling, 2 eased back, 3 let go: tied, 4 pulled
-## tighter) and prints each step.
-func _demo_stitch(stage: int) -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):
-		_drag(0, Vector2(0, -15 + k))
-	_touch(0, Vector2(0, 15), false)
-	for _f in 40:  # let it gape
-		await get_tree().process_frame
-	_set_tool(Tool.SUTURE)
-	_touch(0, Vector2(-4, 0), true)
-	_drag(0, Vector2(4, 0))
-	_touch(0, Vector2(4, 0), false)
-	for _f in 40:  # the thread drops into place
-		await get_tree().process_frame
-	_print_stitch("placed")
-	if stage < 1 or _selected_suture < 0:
-		return
-	# Pull: from the thread's end, straight away from the knot, in mm on the
-	# skin (1:1: the slack plus the gap closes it).
-	var th := _thread_of(_selected_suture)
-	var knot := camera.unproject_position(th.knot)
-	var end := camera.unproject_position(th.tail_end)
-	var out := (end - knot).normalized()
-	var px_mm := _sheet_to_screen(Vector2(1, 0)).distance_to(_sheet_to_screen(Vector2.ZERO))
-	_touch_px(0, end, true)
-	var at := end
-	for k in range(1, 25):
-		at = end + out * px_mm * 0.25 * k  # 6 mm, in 0.25 mm steps
-		_drag_px(0, at)
-		await get_tree().process_frame
-	for _f in 40:
-		await get_tree().process_frame
-	_print_stitch("pulling (finger %.1f mm out)" % ((at - end).length() / px_mm))
-	if stage < 2:
-		return
-	# Ease back: the wound opens again (nothing is tied yet).
-	for k in range(1, 5):
-		at = end + out * px_mm * (6.0 - 0.25 * k)
-		_drag_px(0, at)
-		await get_tree().process_frame
-	for _f in 40:
-		await get_tree().process_frame
-	_print_stitch("eased back (finger %.1f mm out)" % ((at - end).length() / px_mm))
-	if stage < 3:
-		return
-	_touch_px(0, at, false)
-	for _f in 40:
-		await get_tree().process_frame
-	_print_stitch("let go")
-	if stage < 4:
-		return
-	# Take hold of the tied knot again and pull 1.5 mm further.
-	if _selected_suture < 0:
-		return
-	th = _thread_of(_selected_suture)
-	knot = camera.unproject_position(th.knot)
-	_touch_px(0, knot, true)
-	for k in range(1, 13):
-		at = knot + out * px_mm * 0.125 * k
-		_drag_px(0, at)
-		await get_tree().process_frame
-	for _f in 40:
-		await get_tree().process_frame
-	_print_stitch("held again, pulled 1.5 mm")
-	_touch_px(0, at, false)
-	for _f in 40:
-		await get_tree().process_frame
-	_print_stitch("let go again")
-	if stage < 5:
-		return
-	# Stage 5 (a performance check): fiddle with the knot for a while, grab
-	# after grab, then cut the stitch; the frame time must stay flat.
-	var fid := _selected_suture
-	for cycle in 12:
-		if _suture_of(fid).is_empty():
-			print("FIDDLE: the stitch is gone (snapped?)")
-			break
-		_select_suture(fid)
-		th = _thread_of(_selected_suture)
-		knot = camera.unproject_position(th.knot)
-		var t0 := Time.get_ticks_usec()
-		Prof.totals.clear()
-		var step_sum := 0.0
-		var thread_sum := 0.0
-		var proc_sum := 0.0
-		var its := 0
-		_touch_px(0, knot, true)
-		for k in 60:
-			# Out and back and round about, a little (any move away from the
-			# knot draws thread): the tension stays about where it was.
-			at = knot + out * px_mm * (0.1 * absf(sin(k * 0.3))) + out.orthogonal() * px_mm * 0.3 * sin(k * 0.2)
-			_drag_px(0, at)
-			await get_tree().process_frame
-			var fi: Dictionary = sheet.get_step_info()
-			step_sum += fi.step_ms
-			thread_sum += fi.threads_ms
-			its += fi.iterations
-			proc_sum += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
-		_touch_px(0, at, false)
-		for _f in 20:
-			await get_tree().process_frame
-		var top: Array = Prof.totals.keys()
-		top.sort_custom(func(x, y): return Prof.totals[x] > Prof.totals[y])
-		print("  held 60 frames: solver %.2f ms, threads %.3f ms, %.1f it, process %.2f ms /frame; %s" % [step_sum / 60.0,
-			thread_sum / 60.0, its / 60.0, proc_sum / 60.0,
-			", ".join(top.slice(0, 4).map(func(x): return "%s %.2f" % [x, Prof.totals[x] / 80000.0]))])
-		print("FIDDLE cycle %d: %.2f ms/frame, tension %.2f N" % [cycle,
-			(Time.get_ticks_usec() - t0) / 80000.0, _suture_of(fid).get("tension_n", -1.0)])
-	_select_suture(fid)
-	_cut_selected_suture()
-	for c in 3:
-		var t1 := Time.get_ticks_usec()
-		for _f in 60:
-			await get_tree().process_frame
-		var si: Dictionary = sheet.get_step_info()
-		print("AFTER CUT %d: %.2f ms/frame, step %.2f ms, %d it, %s, sutures %d" % [c, (Time.get_ticks_usec() - t1) / 60000.0,
-			si.step_ms, si.iterations, "at rest" if si.converged else "solving", sheet.get_suture_count()])
-
-
-func _print_stitch(what: String) -> void:
-	var su := _selected_info()
-	if su.is_empty():
-		print("STITCH %s: no stitch selected" % what)
-		return
-	print("STITCH %s: throws %d (%s), tension %.2f N, pull %.2f N, gap %.2f mm, slack %.2f mm, loop stress %+.0f kPa" % [
-		what, su.throws, "square" if su.square else "granny", su.tension_n, su.pull_n, su.lip_gap_mm,
-		su.slack_mm, su.loop_stress_kpa])
-
-
-func _touch_px(index: int, pos: Vector2, pressed: bool) -> void:
-	var touch := InputEventScreenTouch.new()
-	touch.index = index
-	touch.pressed = pressed
-	touch.position = pos
-	Input.parse_input_event(touch)
-
-
-func _drag_px(index: int, pos: Vector2) -> void:
-	var drag := InputEventScreenDrag.new()
-	drag.index = index
-	drag.position = pos
-	Input.parse_input_event(drag)
-
-
-## Close an incision with three fine 6-0 sutures, then pull one side hard:
-## the most loaded suture snaps first, then possibly the next (for checks).
-func _demo_snap() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):
-		_drag(0, Vector2(0, -15 + k))
-	_touch(0, Vector2(0, 15), false)
-	await get_tree().process_frame
-	_set_tool(Tool.SUTURE)
-	sheet.suture_thread = 6
-	panel.show_thread(6)
-	for y in [-8.0, 0.0, 8.0]:
-		_tie_finished(Vector2(-3, y), Vector2(3, y), 0.0)
-		await get_tree().process_frame
-	_set_tool(Tool.GRAB)
-	sheet.max_pull_force = 20.0
-	_touch(0, Vector2(6, 0), true)
-	_drag(0, Vector2(18, 0))
-
-
-## Fire every effect around the middle of the view (for screenshots of the
-## Effects; --demo-fx with --screenshot, which captures a few frames later).
-func _demo_fx() -> void:
-	fx.enabled = true
-	var c := camera.position * Vector3(1, 0, 1)
-	fx.snap(c + Vector3(-6, 0, -4), c + Vector3(6, 0, -4))
-	fx.tie_pulse(c + Vector3(-12, 0, 8))
-	fx.big_pulse(c + Vector3(12, 0, 8))
-	for k in 4:
-		fx.cut_spark(c + Vector3(-4 + k * 0.6, 0, 12), 0.05)
-
-
 ## An orthographic camera's `size` is the visible *height* in world units (mm).
 ## Fit the sheet into the part of the window not covered by the side panel,
 ## then slide the camera right so the sheet is centred in that free area.
@@ -2150,53 +1495,6 @@ func _frame_sheet() -> void:
 	# and z likewise downwards.
 	camera.position.x = (0.5 * vp.x - fr.get_center().x) * mm_per_px
 	camera.position.z = (0.5 * vp.y - fr.get_center().y) * mm_per_px
-
-
-func _save_screenshot_and_quit(path: String) -> void:
-	var args := OS.get_cmdline_user_args()
-	var z := args.find("--zoom")  # closer look at the middle of the skin
-	if z != -1 and z + 1 < args.size():
-		var about := get_viewport().get_visible_rect().size * 0.5
-		var za := args.find("--zoom-at")  # --zoom-at X Y: about this skin point (mm)
-		if za != -1 and za + 2 < args.size():
-			about = _sheet_to_screen(Vector2(float(args[za + 1]), float(args[za + 2])))
-		_zoom_about(about, 1.0 / float(args[z + 1]))
-	# Let the solver run for a moment (about 2 s at 60 fps), then capture.
-	# --bench: let the skin come to rest first (--bench-frames N, default
-	# 600), then average the last 60 frames.
-	var frames := 120
-	var fr := args.find("--frames")  # a demo that takes longer (e.g. --demo-stitch: 400)
-	if fr != -1 and fr + 1 < args.size():
-		frames = int(args[fr + 1])
-	var bf := args.find("--bench-frames")
-	if args.has("--bench"):
-		frames = int(args[bf + 1]) if bf != -1 and bf + 1 < args.size() else 600
-	for _frame in frames:
-		await RenderingServer.frame_post_draw
-		if _frame >= frames - 60 and args.has("--bench"):
-			_bench_gpu += RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid())
-			_bench_cpu += RenderingServer.viewport_get_measured_render_time_cpu(get_viewport().get_viewport_rid())
-			_bench_proc += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
-		if _frame == 100 and args.has("--then-start-over"):  # check: Start over clears everything
-			start_over()
-			await get_tree().process_frame
-			print("after start over: cuts %d, sutures %d, lesions %d, grabs %d, hooks %d, marks %d, history %d" % [
-				sheet.get_cut_count(), sheet.get_suture_count(), sheet.get_lesion_info().size(),
-				sheet.get_grab_info().size(), _hooks.size(), marks.size(), _history.size()])
-		if _frame == 108 and args.has("--demo-fx"):
-			_demo_fx()
-	if args.has("--bench"):
-		print("BENCH fps %d, gpu %.3f ms, render cpu %.3f ms, process (scripts + solver) %.3f ms (mean of 60 frames)" % [Engine.get_frames_per_second(),
-			_bench_gpu / 60.0, _bench_cpu / 60.0, _bench_proc / 60.0])
-		var keys: Array = Prof.totals.keys()
-		keys.sort_custom(func(x, y): return Prof.totals[x] > Prof.totals[y])
-		for k in keys:
-			print("PROF %-16s %.3f ms/frame" % [k, Prof.totals[k] / 1000.0 / frames])
-		var si: Dictionary = sheet.get_step_info()
-		print("BENCH solver: %s, %d it/frame, step %.2f ms" % ["at rest" if si.converged else "solving", si.iterations, si.step_ms])
-	var err := get_viewport().get_texture().get_image().save_png(path)
-	print("Screenshot saved to %s (error code %d)" % [path, err])
-	get_tree().quit()
 
 
 func _selected_info() -> Dictionary:
@@ -2225,26 +1523,6 @@ func _paint_undermining(screen_pos: Vector2) -> void:
 		if sheet.undermine_at(_screen_to_sheet_plane(p), _undermine_new):
 			_undermine_new = false
 	_last_paint_pos = screen_pos
-
-
-## Prestressed skin, RSTL horizontal: an incision across them gapes on its
-## own. Then undermine the right side and show the max principal stress.
-func _demo_m6() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	_touch(0, Vector2(0, -15), true)
-	for k in range(1, 31):
-		_drag(0, Vector2(0, -15 + k))
-	_touch(0, Vector2(0, 15), false)
-	await get_tree().process_frame
-	_set_tool(Tool.UNDERMINE)
-	_touch(0, Vector2(8, -18), true)
-	for k in range(1, 19):
-		_drag(0, Vector2(8, -18 + 2 * k))
-	_touch(0, Vector2(8, 18), false)
-	await get_tree().process_frame
-	_demo_map(1)
-	ui.refresh()
 
 
 ## Show the fusiform excision that releasing here would cut.
@@ -2649,87 +1927,3 @@ func _lesion_summary() -> String:
 		else:
 			parts.append("Lesion %d: INCOMPLETE, the edge runs through it." % i)
 	return " ".join(parts)
-
-
-## A 6 mm lesion, excised along the RSTL (horizontal) with a 2 mm margin:
-## a 10 x 30 mm fusiform (3:1, 30 degree tips), then closed with five
-## sutures, 3 mm bites. The min principal stress heatmap shows where the
-## closure squeezes the skin: at the ends (where dog-ears form).
-func _demo_excise() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.LESION)
-	for c in [Vector2.ZERO, Vector2(28, 14)]:  # the second one is left in place
-		_touch(0, c, true)
-		_touch(0, c, false)
-		await get_tree().process_frame
-	_set_tool(Tool.EXCISE)
-	_touch(0, Vector2(-15, 0), true)
-	for k in range(1, 31):
-		_drag(0, Vector2(-15 + k, 0))
-	_touch(0, Vector2(15, 0), false)
-	await get_tree().process_frame
-	# Let the defect open (prestress) before suturing it.
-	for _frame in 30:
-		await get_tree().process_frame
-	_set_tool(Tool.SUTURE)
-	for x in [-8.0, -4.0, 0.0, 4.0, 8.0]:
-		# Needle 3 mm outside the (opened) defect edge on either side.
-		var hw := 6.0 * (1.0 - pow(absf(x) / 15.0, 2))
-		_tie_finished(Vector2(x, hw + 3.0), Vector2(x, -hw - 3.0), 0.0)
-		await get_tree().process_frame
-	_set_tool(Tool.GRAB)
-	_demo_map(4)
-	ui.refresh()
-
-
-## A short, blunt ellipse (15 x 10 mm: 1.5:1, 90 degree tips) excised along
-## the RSTL and closed with four sutures. The skin at its ends has nowhere to
-## go: it bunches up (dog-ears). The excess skin heatmap shows how much.
-func _demo_wrinkle() -> void:
-	await get_tree().process_frame
-	sheet.ellipse_ratio = 1.5
-	sheet.tip_angle_deg = 90.0
-	ui.refresh()
-	_set_tool(Tool.EXCISE)
-	_touch(0, Vector2(-7.5, 0), true)
-	for k in range(1, 16):
-		_drag(0, Vector2(-7.5 + k, 0))
-	_touch(0, Vector2(7.5, 0), false)
-	await get_tree().process_frame
-	for _frame in 30:
-		await get_tree().process_frame
-	_set_tool(Tool.SUTURE)
-	for x in [-4.5, -1.5, 1.5, 4.5]:
-		var hw := 6.0 * (1.0 - pow(absf(x) / 7.5, 2))
-		_tie_finished(Vector2(x, hw + 3.0), Vector2(x, -hw - 3.0), 0.0)
-		await get_tree().process_frame
-	_set_tool(Tool.GRAB)
-	_demo_map(5)
-	ui.refresh()
-
-
-## Two fingers land together with the Cut tool on, spread apart and move:
-## the view zooms in and pans, and nothing is cut. Prints the result.
-func _demo_nav() -> void:
-	await get_tree().process_frame
-	_set_tool(Tool.CUT)
-	var size_before := camera.size
-	var cuts_before := sheet.get_cut_count()
-	_touch(0, Vector2(-10, 0), true)
-	_touch(1, Vector2(10, 0), true)
-	await get_tree().process_frame
-	# Drag events in screen pixels: spread the fingers and move them right.
-	var a0 := _sheet_to_screen(Vector2(-10, 0))
-	var b0 := _sheet_to_screen(Vector2(10, 0))
-	for k in range(1, 11):
-		for f in [[0, a0 + Vector2(-6.0 * k + 3.0 * k, 0)], [1, b0 + Vector2(6.0 * k + 3.0 * k, 0)]]:
-			var drag := InputEventScreenDrag.new()
-			drag.index = f[0]
-			drag.position = f[1]
-			Input.parse_input_event(drag)
-		await get_tree().process_frame
-	_touch(0, Vector2(-10, 0), false)
-	_touch(1, Vector2(10, 0), false)
-	await get_tree().process_frame
-	print("nav demo: camera size %.1f -> %.1f mm, camera x %.1f, cuts %d -> %d, navigating %s" % [
-		size_before, camera.size, camera.position.x, cuts_before, sheet.get_cut_count(), _navigating])

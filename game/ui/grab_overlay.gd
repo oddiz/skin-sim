@@ -220,8 +220,6 @@ func _draw_sutures(font: Font) -> void:
 			label = "%.1f N" % su.tension_n
 		if su.load > 1.0:
 			label += "  OVER"
-		if su.throws >= 3 and not su.square:
-			label = "granny  " + label
 		if su.id == selected_suture and not su.slack:
 			# Loop stress: stress along the thread in the tissue the loop
 			# holds (+ stretched, - squeezed).
@@ -297,7 +295,8 @@ func _draw_knot(th: Dictionary, su: Dictionary, col: Color, tw: float) -> void:
 	var dir := camera.unproject_position(su.b) - camera.unproject_position(su.a)
 	dir = dir.normalized() if dir.length() > 1.0 else Vector2.RIGHT
 	var across := Vector2(-dir.y, dir.x)
-	var wraps: int = int(th.throws) + 1  # the surgeon's first throw is a double wrap
+	# The surgeon's first throw is a double wrap; the two locking throws add two.
+	var wraps := 4 if th.locked else 2
 	var dark := Color(0.06, 0.04, 0.04, 0.85)
 	# Each wrap: a short thick bar across the thread, outlined (two lines:
 	# far cheaper than a filled polygon, which is triangulated every call).
@@ -306,11 +305,9 @@ func _draw_knot(th: Dictionary, su: Dictionary, col: Color, tw: float) -> void:
 		var c := k + dir * (i - (wraps - 1) * 0.5) * tw * 1.15
 		draw_line(c - half - across, c + half + across, dark, tw * 1.0 + 2.0)
 		draw_line(c - half, c + half, col, tw * 1.0)
-	if th.throws < 3:
+	if not th.locked:
 		# Not tied off yet: an amber ring until it is.
 		draw_arc(k, tw * 4.0 + 6.0, 0.0, TAU, 28, Color(1.0, 0.72, 0.2, 0.8), 1.5, true)
-	elif not th.square:
-		draw_arc(k, tw * 4.0 + 6.0, 0.0, TAU, 28, Color(1.0, 0.45, 0.15, 0.9), 2.0, true)
 
 
 ## The selected stitch: where to take hold (a pulsing ring on the thread's

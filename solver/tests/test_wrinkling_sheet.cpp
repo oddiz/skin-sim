@@ -145,7 +145,7 @@ TEST_CASE("wrinkling leaves taut skin alone: an incision gapes the same") {
 }
 
 TEST_CASE("dog-ears: wrinkling relieves the compression and shows the excess skin") {
-    // The M7 dog-ear comparison again, flat membrane vs wrinkling membrane.
+    // The dog-ear comparison of test_excision.cpp, flat membrane vs wrinkling membrane.
     const Closure classic_flat(30.0, 3.0, 30.0, {-9, -6, -3, 0, 3, 6, 9}, 0.0);
     const Closure blunt_flat(15.0, 1.5, 90.0, {-4.5, -1.5, 1.5, 4.5}, 0.0);
     const Closure classic(30.0, 3.0, 30.0, {-9, -6, -3, 0, 3, 6, 9}, 0.9);

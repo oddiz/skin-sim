@@ -114,11 +114,3 @@ static func by_type(type: int) -> Dictionary:
 		if f.type == type:
 			return f
 	return FLAPS[0]
-
-
-## Index in FLAPS (the order of the picker) of a solver type.
-static func index_of(type: int) -> int:
-	for i in FLAPS.size():
-		if FLAPS[i].type == type:
-			return i
-	return 0

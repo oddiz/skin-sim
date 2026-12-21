@@ -1,4 +1,4 @@
-// Tests for stitching by hand (M11): a stitch laid with a loose first throw,
+// Tests for stitching by hand: a stitch laid with a loose first throw,
 // pulled tight by the hand (the thread sliding through the knot, which holds
 // when the hand lets go: a ratchet), and locked with two more throws.
 
@@ -112,7 +112,7 @@ TEST_CASE("a loose first throw pulls on nothing") {
     const SutureInfo i = info_of(sim, id);
     CHECK(i.force == 0.0);
     CHECK(i.slack > 1.0);
-    CHECK(i.throws == 1);
+    CHECK_FALSE(i.locked);
     CHECK(i.lip_gap > 5.0);  // the wound is still held 7 mm open
 }
 
@@ -249,47 +249,36 @@ TEST_CASE("drawing thread through the knot closes the gap as fast as the hand mo
     REQUIRE(sim.release_suture_pull(id));
 }
 
-TEST_CASE("throws: alternating sides make a square knot, the same side a granny; lock_suture lays them square") {
+TEST_CASE("lock_suture ties the knot off at the tension reached; unlock_suture takes it back") {
     Sheet s = held_open_wound();
     Simulation& sim = s.simulation();
     const int id = stitch_across(sim, 0.0);
-    REQUIRE(sim.set_suture_pull(id, 1.0));
+    REQUIRE(sim.set_suture_pull(id, 1.5));
     settle(sim);
+    CHECK_FALSE(info_of(sim, id).locked);
 
-    CHECK(sim.add_suture_throw(id, -1) == 0);  // the first throw went to +1: square so far
-    CHECK(info_of(sim, id).pull == 0.0);       // laying a throw ends the pull...
-    CHECK(info_of(sim, id).tension == doctest::Approx(1.0).epsilon(0.02));  // ...and keeps the tension
-    CHECK(sim.add_suture_throw(id, -1) == 1);   // same side again: granny
-    SutureInfo i = info_of(sim, id);
-    CHECK(i.throws == 3);
-    CHECK_FALSE(i.square);
-    CHECK(sim.add_suture_throw(id, +1) == -1);  // three is all
-
-    // Undo the granny throw and lay it the right way.
-    CHECK(sim.remove_suture_throw(id));
-    CHECK(info_of(sim, id).throws == 2);
-    CHECK(info_of(sim, id).square);
-    CHECK(sim.add_suture_throw(id, +1) == 0);
-    CHECK(info_of(sim, id).square);
-    CHECK(sim.remove_suture_throw(id));
-    CHECK(sim.remove_suture_throw(id));
-    CHECK_FALSE(sim.remove_suture_throw(id));  // the first throw stays
-    CHECK(sim.set_suture_pull(id, 1.5));       // and can be pulled again
-
-    // Locking in one go: the pull is let go (kept) and the knot squared.
-    settle(sim);
+    // Locking lets go of the pull (the knot keeps what it gained) and ties off.
     REQUIRE(sim.lock_suture(id));
-    SutureInfo l = info_of(sim, id);
-    CHECK(l.throws == 3);
-    CHECK(l.square);
+    const SutureInfo l = info_of(sim, id);
+    CHECK(l.locked);
     CHECK(l.pull == 0.0);
     CHECK(l.tension == doctest::Approx(1.5).epsilon(0.02));
+
+    // Unlocking (undo) keeps the loop as it is: only the knot is loose again.
+    REQUIRE(sim.unlock_suture(id));
+    settle(sim);
+    const SutureInfo u = info_of(sim, id);
+    CHECK_FALSE(u.locked);
+    CHECK(u.rest_length == doctest::Approx(l.rest_length));
+    CHECK(u.tension == doctest::Approx(l.tension).epsilon(0.02));
+    CHECK(sim.set_suture_pull(id, 1.8));  // and it can be pulled again
+    CHECK_FALSE(sim.lock_suture(9999));
+    CHECK_FALSE(sim.unlock_suture(9999));
 
     // A suture tied by script is a finished knot (which can be pulled tighter).
     const int tied = sim.add_suture(at(sim, V(-3, 6)), at(sim, V(10, 6)));
     REQUIRE(tied > 0);
-    CHECK(info_of(sim, tied).throws == 3);
-    CHECK(info_of(sim, tied).square);
+    CHECK(info_of(sim, tied).locked);
     CHECK(sim.set_suture_pull(tied, 1.0));
 }
 
@@ -312,21 +301,19 @@ TEST_CASE("pulling harder than the thread holds snaps it at once (if snapping is
     }
 }
 
-TEST_CASE("a pulled stitch keeps its tension, throws and knot across re-meshing") {
+TEST_CASE("a pulled stitch keeps its tension and knot across re-meshing") {
     Sheet s = held_open_wound();
     const int id = stitch_across(s.simulation(), 2.0);
     REQUIRE(s.simulation().set_suture_pull(id, 1.0));
     settle(s.simulation());
-    REQUIRE(s.simulation().release_suture_pull(id));
-    REQUIRE(s.simulation().add_suture_throw(id, -1) == 0);
+    REQUIRE(s.simulation().lock_suture(id));
     settle(s.simulation());
     const SutureInfo before = info_of(s.simulation(), id);
 
     REQUIRE(s.cut_rest({V(35, -10), V(35, 10)}) > 0);  // somewhere else: re-meshes everything
     settle(s.simulation());
     const SutureInfo after = info_of(s.simulation(), id);
-    CHECK(after.throws == 2);
-    CHECK(after.square);
+    CHECK(after.locked);
     CHECK(after.tightness == doctest::Approx(before.tightness));
     CHECK(after.slid == doctest::Approx(before.slid));
     MESSAGE("tension " << before.tension << " N -> " << after.tension << " N after re-meshing");
@@ -345,7 +332,7 @@ TEST_CASE("a finished knot can be undone back to a loose first throw") {
     const double tied = info_of(sim, id).force;
     REQUIRE(sim.make_suture_loose(id));
     CHECK(info_of(sim, id).force == 0.0);
-    CHECK(info_of(sim, id).throws == 1);
+    CHECK_FALSE(info_of(sim, id).locked);
     CHECK(info_of(sim, id).slack > 0.5);
     // Let the wound spring open: it takes up the slack, and the loose loop
     // then holds it less tightly than the knot did.
