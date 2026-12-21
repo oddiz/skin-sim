@@ -35,10 +35,10 @@ void fragment() {
 	float weft = sin(fract(t.y) * 3.14159);
 	float weave = mix(warp, weft, over);
 	vec3 col = mix(cloth_dark, cloth, 0.8 + 0.2 * f0);
-	col *= mix(1.0, 0.8 + 0.2 * weave, weave_vis);
+	col *= mix(1.0, 0.9 + 0.1 * weave, weave_vis);
 	vec2 v = SCREEN_UV - 0.5;
 	ALBEDO = col * (1.0 - vignette * 2.0 * dot(v, v));
-	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(-slope.x, 0.0, -slope.y, 0.0)).xyz * 0.6);
+	NORMAL = normalize(NORMAL + (VIEW_MATRIX * vec4(-slope.x, 0.0, -slope.y, 0.0)).xyz * 0.3);
 	ROUGHNESS = 0.95;
 	SPECULAR = 0.05;
 }

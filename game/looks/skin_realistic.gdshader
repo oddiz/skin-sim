@@ -9,11 +9,13 @@
 //    out so they never shimmer)
 //  - dog-ears: real ridges along the wrinkle crests
 //  - blanching: stretched skin pales towards yellow-white, squeezed flushes
-//  - along the lips: a wet, darker rim
+//  - along the lips: a narrow, muted mauve-red rim, never brighter than the
+//    skin beside it and at least a pixel or two wide at any zoom
 //  - the drape: woven cloth glued over the skin's margin, outside the
 //    fenestration; drawn on the skin's rest coordinates so it moves with it
 //  - light: wrapped diffuse with a red glow at the light/shadow line (light
-//    travelling under the surface), and a soft two-lobe sheen
+//    travelling under the surface), a broad satin sheen, a faint wet sheen on
+//    the cut lips and a sharper gloss on lesions
 shader_type spatial;
 
 #include "res://looks/skin_common.gdshaderinc"
@@ -24,12 +26,12 @@ uniform vec3 melanin : source_color = vec3(0.55, 0.36, 0.25);
 uniform vec3 haemoglobin : source_color = vec3(0.85, 0.42, 0.40);
 uniform vec3 blanched : source_color = vec3(0.96, 0.88, 0.76);
 uniform vec3 undermined_tone : source_color = vec3(0.70, 0.52, 0.58);
-uniform vec3 rim_color : source_color = vec3(0.55, 0.16, 0.14);
+uniform vec3 rim_color : source_color = vec3(0.50, 0.22, 0.25);
 uniform vec3 scatter_color : source_color = vec3(0.85, 0.20, 0.10);
 uniform sampler2D noise_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 uniform sampler2D cell_tex : hint_default_white, filter_linear_mipmap, repeat_enable;
 uniform float pore_mm = 0.45;       // spacing of pores
-uniform float pore_depth = 0.5;
+uniform float pore_depth = 0.3;
 uniform float line_depth = 0.12;    // fine skin lines (the "crosshatch" of the surface)
 uniform float wrinkle_depth = 0.9;
 uniform float wrinkle_period = 1.6; // mm between dog-ear wrinkles
@@ -42,7 +44,8 @@ uniform vec3 cloth : source_color = vec3(0.16, 0.40, 0.44);
 uniform vec3 cloth_dark : source_color = vec3(0.07, 0.22, 0.25);
 uniform float thread_mm = 0.7;
 
-varying float wet;
+varying float wet;      // lesion gloss: a sharp highlight
+varying float lip_wet;  // the cut lips: only a faint, broad wet sheen
 varying float on_cloth;
 
 void vertex() {
@@ -81,15 +84,24 @@ void fragment() {
 	// Pores: small round pits at the centres of a cellular pattern.
 	vec2 pore_uv = p / (pore_mm * 8.0);
 	float pit = 1.0 - smoothstep(0.0, 0.16, texture(cell_tex, pore_uv).r);
-	col *= 1.0 - 0.12 * pit * detail * (1.0 - lesion);
+	col *= 1.0 - 0.08 * pit * detail * (1.0 - lesion);
 
-	// --- the lips: shadow, a wet dark-red rim ---
-	col *= mix(0.72, 1.0, smoothstep(0.0, 1.5, lip_mm));
-	float rim = 1.0 - smoothstep(0.08, 0.35, lip_mm);
-	col = mix(col, rim_color, 0.7 * rim);
+	// --- the lips: a shallow shadow and a narrow mauve-red rim ---
+	// The lip rolls into the wound: a gentle darkening over its last 0.9 mm.
+	col *= mix(0.86, 1.0, smoothstep(0.0, 0.9, lip_mm));
+	// The rim is about 0.22 mm wide but never under ~1.5 px, so it stays a
+	// steady line when zoomed out instead of breaking up; its colour is
+	// densest at the edge. Its brightness is capped below the skin's, so on
+	// dark skin it reads as a deeper edge rather than a pale outline.
+	float rim_w = max(0.22, 1.5 * mm_per_px);
+	float rim = 1.0 - smoothstep(0.35 * rim_w, rim_w + mm_per_px, lip_mm);
+	vec3 lum = vec3(0.299, 0.587, 0.114);
+	vec3 rim_col = rim_color * min(1.0, 0.7 * dot(col, lum) / dot(rim_color, lum));
+	col = mix(col, rim_col, 0.75 * rim);
 	float w = rim;
 
-	wet = max(w, 0.6 * lgloss);
+	wet = 0.6 * lgloss;
+	lip_wet = rim;
 
 	// --- the drape, glued on outside the window ---
 	float cloth_amt = 0.0;
@@ -112,7 +124,7 @@ void fragment() {
 		cloth_slope = vec2(texture(noise_tex, (q + vec2(2.0, 0.0)) / 260.0).r - f0,
 				texture(noise_tex, (q + vec2(0.0, 2.0)) / 260.0).r - f0) / 2.0 * 12.0;
 		vec3 cc = mix(cloth_dark, cloth, 0.8 + 0.2 * f0);
-		cc *= mix(1.0, 0.8 + 0.2 * weave, weave_vis);
+		cc *= mix(1.0, 0.9 + 0.1 * weave, weave_vis);
 		// The adhesive edge: a slightly paler, raised hem 1.5 mm wide.
 		cc *= 1.0 + 0.12 * (1.0 - smoothstep(0.8, 1.5, out_mm));
 		col = mix(col, cc, cloth_amt);
@@ -154,10 +166,11 @@ void fragment() {
 	// Rest x/y is world x/-z (SkinSheet); tilt the normal against the slope.
 	vec3 tilt = (VIEW_MATRIX * vec4(-grad.x, 0.0, grad.y, 0.0)).xyz;
 	NORMAL = normalize(NORMAL + 0.12 * tilt);
-	NORMAL = normalize(NORMAL + on_cloth * 0.6 * (VIEW_MATRIX * vec4(-cloth_slope.x, 0.0, -cloth_slope.y, 0.0)).xyz);
+	NORMAL = normalize(NORMAL + on_cloth * 0.3 * (VIEW_MATRIX * vec4(-cloth_slope.x, 0.0, -cloth_slope.y, 0.0)).xyz);
 
 	vec2 v = SCREEN_UV - 0.5;
 	ALBEDO = col * (1.0 - vignette * 2.0 * dot(v, v));
+	// (These shape only the ambient reflection; the lips' wet cue is in light().)
 	ROUGHNESS = mix(mix(0.55, 0.12, wet), 0.95, on_cloth);
 	SPECULAR = mix(mix(0.35, 0.8, wet), 0.05, on_cloth);
 }
@@ -173,10 +186,19 @@ void light() {
 	// (The engine multiplies DIFFUSE_LIGHT by ALBEDO afterwards; LIGHT_COLOR
 	// includes a factor PI.)
 	DIFFUSE_LIGHT += LIGHT_COLOR * ATTENUATION * (vec3(wrap) + sss) / PI;
-	// Sheen: a broad soft lobe (the skin's oil layer) and a sharp one where wet.
+	// Sheen, written here directly (ROUGHNESS and SPECULAR do not shape it):
+	// - satin: a broad, faint lobe (the skin's oil layer); a low exponent so
+	//   the pores' small tilts do not turn it into speckle
+	// - lips: a faint, fairly broad wet sheen; the lips' rounded normals
+	//   would catch a sharp lobe as glinting points along the cut. Scaled by
+	//   the rim's brightness: the same white sheen on dark skin reads as a
+	//   pale outline instead of a wet edge.
+	// - lesions: a sharper gloss on their moist or ulcerated surface
 	vec3 hv = normalize(LIGHT + VIEW);
 	float ndh = clamp(dot(NORMAL, hv), 0.0, 1.0);
-	float wet_spec = pow(ndh, mix(30.0, 400.0, wet)) * mix(0.0, 1.6, wet);
-	float soft = pow(ndh, 14.0) * sheen * 0.25;
-	SPECULAR_LIGHT += LIGHT_COLOR * ATTENUATION * (soft + wet_spec) * direct * (1.0 - on_cloth) / PI;
+	float satin = pow(ndh, 8.0) * sheen * 0.16;
+	float rim_bright = clamp(3.0 * dot(ALBEDO, vec3(0.299, 0.587, 0.114)), 0.15, 1.0);
+	float lip_spec = pow(ndh, 48.0) * 0.12 * lip_wet * rim_bright;
+	float gloss = pow(ndh, mix(30.0, 400.0, wet)) * 1.6 * wet;
+	SPECULAR_LIGHT += LIGHT_COLOR * ATTENUATION * (satin + lip_spec + gloss) * direct * (1.0 - on_cloth) / PI;
 }
