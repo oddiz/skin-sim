@@ -63,6 +63,7 @@ extends Node3D
 ## ui/app_shell.gd; this script handles the skin: input, tools and undo.
 ## Command-line options (demos, checks, screenshots, benchmarks): demos.gd.
 
+## Append only: `--tool` selects a tool by its number.
 enum Tool { GRAB, CUT, SUTURE, UNDERMINE, LESION, EXCISE, FLAP, MARK, LINE, RECT, CIRCLE, RULER, ANGLE, ERASE, MARGIN }
 ## The Plan tools that draw a shape by dragging.
 const SHAPE_TOOLS := [Tool.LINE, Tool.RECT, Tool.CIRCLE, Tool.RULER, Tool.ANGLE]
@@ -124,9 +125,11 @@ var _cut_touch := -1                      # touch index drawing the incision, -1
 # there, not in screen pixels, so it stays put if the view moves meanwhile.
 var _cut_path := PackedVector3Array()
 # Live incision: the skin opens behind the blade while the finger moves.
-# The stroke is cut in short pieces (each one a re-mesh, at most one per
-# frame); each piece starts at the tip of the previous one, followed where
-# the skin has since moved (tracked in rest coordinates, NAN = no tip).
+# The stroke is cut in short pieces, each one a re-mesh, at most one per
+# frame (from _process); each piece starts at the tip of the previous one,
+# followed where the skin has since moved (tracked in rest coordinates,
+# NAN = no tip). _commit_cut merges the pieces into one undo step
+# (sheet.merge_last_cuts).
 var _cut_tip_rest := Vector2(NAN, NAN)
 var _cut_pieces := 0                      # pieces cut in this stroke (one undo step)
 var _suture_touch := -1                   # touch index placing a suture, -1 = none
@@ -847,14 +850,16 @@ func _commit_suture(end: Vector2) -> void:
 # ---------------------------------------------------------------------------
 # The selected stitch's thread is taken by pressing on its end (the ring) or
 # its knot. While held, every mm the finger moves away from the knot (on
-# the skin, past where it pressed) draws a mm of thread through the knot.
-# The loop shortens by as much (1:1): the slack goes first, then the gap
-# closes at about the finger's speed, and the tension is whatever the skin resists with. Moving back
-# gives thread back and the wound opens again, but only down to what the
-# knot held when the grab began: the first grab can ease right off, a later
-# one only back to the tension already tied. Letting go after pulling ties the knot
-# off (the two locking throws, square) at the tension reached; a tied knot
-# can be taken hold of again to pull it tighter.
+# the skin, past where it pressed) draws a mm of thread through the knot:
+# sheet.set_suture_drawn(id, mm). The loop shortens by as much (1:1): the
+# slack goes first, then the gap closes at about the finger's speed, and the
+# tension is whatever the skin resists with. Moving back gives thread back
+# and the wound opens again, but only down to what the knot held when the
+# grab began: the first grab can ease right off, a later one only back to
+# the tension already tied. Letting go after pulling ties the knot off (the
+# two locking throws, square) at the tension reached; a tied knot can be
+# taken hold of again to pull it tighter. A cancelled grab clears the pull
+# (set_suture_pull(id, 0.0)), lets go and restores the earlier tightness.
 
 ## The drawn thread of a suture (SkinSheet.get_threads entry), or {}.
 func _thread_of(id: int) -> Dictionary:
@@ -922,8 +927,9 @@ func _move_pull(pos: Vector2) -> void:
 		_haptic(35)
 
 
-## The finger lets go of the thread (cancelled: it became a two-finger
-## gesture; the grab is taken back).
+## The finger lets go of the thread. Cancelled (it became a two-finger
+## gesture): the grab is taken back, by clearing the pull with
+## set_suture_pull(id, 0.0) and restoring the tightness from before it.
 func _end_pull(cancelled: bool) -> void:
 	var id: int = _pull.get("id", -1)
 	var before: float = _pull.get("tightness", 0.0)

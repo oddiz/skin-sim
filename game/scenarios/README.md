@@ -1,8 +1,18 @@
 # Scenarios
 
-Teaching cases, one JSON file each (loaded in file-name order). Opened from
-the menu (⋯ → Scenarios) or with `--scenario <n>` (1-based). See
-`game/scenario.gd` for how they are run and scored.
+Teaching cases, one JSON file each, loaded in file-name order. Opened with the
+**Cases** button in the top bar, from the menu (⋯ → Scenarios) or with
+`--scenario <n>` (1-based). See `game/scenario.gd` for how they are run and scored.
+
+- **Numbering**: `<n>` is the case's position in file-name order, so adding or
+  renaming a file can change the number of the cases after it.
+- **Reference values**: after changing a case's geometry, tissue parameters or
+  approach, run `--probe-scenario <n>` and update `reference` from the mean tension
+  and excess it prints.
+- **Export**: the export presets list these files by pattern. If the directory
+  or file pattern changes, update `include_filter` in both the "Web" and the
+  "Windows Desktop" presets (`game/export_presets.cfg`), then check that the
+  cases appear in the exported app.
 
 | Key | Meaning |
 |---|---|

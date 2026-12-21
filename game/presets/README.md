@@ -38,5 +38,8 @@ Presets describe *tissue* only. Grab settings (radius, force limit) are not part
 sites. They are not calibrated against measurements.** Calibrating them against published
 skin mechanics data is a research task for later.
 
-Exporting: JSON files are not Godot resources, so an export preset must include
-`*.json` in "Filters to export non-resource files" (Export dialog, Resources tab).
+Exporting: JSON files are not Godot resources, so an export preset must list them in
+"Filters to export non-resource files" (Export dialog, Resources tab; `include_filter`
+in `game/export_presets.cfg`). If the directory or file pattern changes, update both the
+"Web" and the "Windows Desktop" presets. After adding or changing a preset, check that it
+appears in the exported app's preset list.

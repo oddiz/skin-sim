@@ -1,7 +1,7 @@
 # skin-sim
 
 Local flap simulator for plastic surgery: a skin membrane you can cut, drag and suture.
-See `CLAUDE.md` for goals, architecture and milestones.
+See `AGENTS.md` for working rules and architecture.
 
 ## Layout
 
