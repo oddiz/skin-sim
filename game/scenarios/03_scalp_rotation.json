@@ -39,7 +39,7 @@
   "tips": {
     "lesion": "The margin circle must lie inside the defect all round.",
     "closed": "The scalp pulls hard: close the remaining gaps with several sutures.",
-    "tension": "Lengthen the arc (Length : width in the Flap panel) and undermine further (Undermine beyond).",
+    "tension": "Lengthen the arc (Length : width in the Flap strip) and undermine further (Undermine beyond).",
     "dog_ears": "A dog-ear at the pivot is common: a Burow's triangle there removes it.",
     "sutures": "Scalp closures need stronger thread (3-0 or 4-0) or less tension."
   },

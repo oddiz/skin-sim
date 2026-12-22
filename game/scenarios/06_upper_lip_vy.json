@@ -39,7 +39,7 @@
   "tips": {
     "lesion": "The island's leading edge is the defect's far side: the margin circle must lie inside the defect.",
     "closed": "Tie the key sutures, then close the Y's stem behind the island and the island's edges.",
-    "tension": "Point the triangle's apex along the RSTL compass, or lengthen it (Length : width in the Flap panel).",
+    "tension": "Point the triangle's apex along the RSTL compass, or lengthen it (Length : width in the Flap strip).",
     "dog_ears": "Some excess at the Y's stem is expected; a lot means the triangle is too short for the advance.",
     "sutures": "The island's leading edge carries the pull: a thicker thread, or a longer triangle."
   },

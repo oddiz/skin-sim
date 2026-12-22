@@ -15,6 +15,8 @@ extends Node
 ##     [--bench [--bench-frames N]]  vsync off; after N frames (default 600) print
 ##                             the mean GPU, render CPU and process time of the
 ##                             last 60, the profiler sections (Prof) and the solver state
+##     [--bench-drag]          with --bench: a finger drags the skin in a slow loop
+##                             over those 60 frames, so the solver works every frame
 ##     [--then-start-over]     check: Start over at frame 100 clears everything
 ##   --ui-scale <x>            size of the interface (default: the screen's
 ##                             pixel density, e.g. 3 on a phone)
@@ -94,6 +96,8 @@ var main: Main
 var _bench_gpu := 0.0
 var _bench_cpu := 0.0
 var _bench_proc := 0.0
+var _bench_step := 0.0  # solver ms, summed over the measured frames
+var _bench_mesh := 0.0  # render mesh building ms, same
 
 
 ## The value after `option` on the command line, or `fallback` if it is not there.
@@ -869,9 +873,22 @@ func _screenshot_and_quit(path: String) -> void:
 	if bench:
 		frames = int(arg("--bench-frames", "600"))
 	var vp := get_viewport().get_viewport_rid()
+	var drag_bench := bench and flag("--bench-drag")
+	var drag_from := Vector2(-20, 10)
 	for frame in frames:
+		if drag_bench and frame == frames - 61:
+			main._set_tool(Main.Tool.GRAB)
+			_touch(0, drag_from, true)
+		elif drag_bench and frame > frames - 61:
+			var t := (frame - frames + 61) / 60.0
+			_drag(0, drag_from + Vector2(6.0 * sin(2.0 * t), 4.0 * sin(3.0 * t)))
+		if bench and frame == frames - 60:
+			Prof.totals.clear()  # sections: averaged over the measured frames only
 		await RenderingServer.frame_post_draw
 		if frame >= frames - 60 and bench:
+			var step: Dictionary = main.sheet.get_step_info()
+			_bench_step += float(step.step_ms)
+			_bench_mesh += float(step.mesh_ms)
 			_bench_gpu += RenderingServer.viewport_get_measured_render_time_gpu(vp)
 			_bench_cpu += RenderingServer.viewport_get_measured_render_time_cpu(vp)
 			_bench_proc += Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0
@@ -890,9 +907,11 @@ func _screenshot_and_quit(path: String) -> void:
 		var keys: Array = Prof.totals.keys()
 		keys.sort_custom(func(x, y): return Prof.totals[x] > Prof.totals[y])
 		for k in keys:
-			print("PROF %-16s %.3f ms/frame" % [k, Prof.totals[k] / 1000.0 / frames])
+			print("PROF %-16s %.3f ms/frame" % [k, Prof.totals[k] / 1000.0 / 60.0])
 		var si: Dictionary = main.sheet.get_step_info()
-		print("BENCH solver: %s, %d it/frame, step %.2f ms" % ["at rest" if si.converged else "solving", si.iterations, si.step_ms])
+		print("BENCH solver: %s, %d it/frame, step %.2f ms (last frame), %.2f ms mean of 60 frames%s; render mesh %.2f ms mean" % [
+			"at rest" if si.converged else "solving", si.iterations, si.step_ms, _bench_step / 60.0,
+			" while dragging" if drag_bench else "", _bench_mesh / 60.0])
 	var err := get_viewport().get_texture().get_image().save_png(path)
 	print("Screenshot saved to %s (error code %d)" % [path, err])
 	get_tree().quit()

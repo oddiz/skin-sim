@@ -29,7 +29,7 @@
     "Advance both flaps to meet in the middle; tie the key sutures and close the rest."
   ],
   "approach": {
-    "text": "An H-plasty (bilateral advancement): two rectangular flaps, each about as long as it is wide relative to the defect, advanced from opposite sides along the forehead lines, so the four long limbs lie in skin creases. Two flaps share the advance, so each moves half as far as a single one would. Burow's triangles at the flaps' bases (Flap panel) remove the dog-ears there. Suggested here: along the forehead lines (sideways); the simulator's tension is about the same in every direction for this design.",
+    "text": "An H-plasty (bilateral advancement): two rectangular flaps, each about as long as it is wide relative to the defect, advanced from opposite sides along the forehead lines, so the four long limbs lie in skin creases. Two flaps share the advance, so each moves half as far as a single one would. Burow's triangles at the flaps' bases (Flap strip) remove the dog-ears there. Suggested here: along the forehead lines (sideways); the simulator's tension is about the same in every direction for this design.",
     "draw": {
       "kind": "flap",
       "type": 3,
@@ -44,7 +44,7 @@
     "lesion": "Square the defect around the margin circle, not the lesion.",
     "closed": "After 'Tie key sutures', close the flaps' long sides and the middle line where they meet.",
     "tension": "Run the flaps along the horizontal forehead lines (drag sideways); lengthen them (Length : width) and undermine their beds.",
-    "dog_ears": "Dog-ears at the flaps' bases: switch on Burow's triangles in the Flap panel.",
+    "dog_ears": "Dog-ears at the flaps' bases: switch on Burow's triangles in the Flap strip.",
     "sutures": "The sutures where the two flaps meet carry the advance: a thicker thread, or longer flaps."
   },
   "tension_factors": [

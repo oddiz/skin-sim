@@ -47,6 +47,11 @@ solver_env.Replace(CPPPATH=["#solver/include", EIGEN_DIR, CDT_DIR], LIBS=[], LIB
 # std::terminate() instead, so the mesher must never feed CDT invalid input
 # (see solver/src/cuts.cpp and mesher.cpp).
 solver_env.Append(CPPDEFINES=["EIGEN_MPL2_ONLY", "CDT_DISABLE_EXCEPTIONS"])
+# SKINSIM_THREADS: the solver spreads its per-triangle loops over the CPU cores
+# (solver/src/parallel.hpp). Off where Godot is built without threads (the web
+# build, threads=no): there the loops simply run on one core.
+if env["threads"]:
+    solver_env.Append(CPPDEFINES=["SKINSIM_THREADS"])
 
 solver_lib = solver_env.StaticLibrary(
     "#build/skinsim_solver" + env["suffix"] + env["LIBSUFFIX"],

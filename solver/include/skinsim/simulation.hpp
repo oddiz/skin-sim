@@ -28,10 +28,10 @@
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include <Eigen/Core>
-#include <Eigen/SparseCholesky>
 #include <Eigen/SparseCore>
 
 #include "skinsim/contact.hpp"
@@ -340,6 +340,13 @@ public:
     // include_grabs=false leaves out the grab springs, whose dense patch blocks
     // step() handles separately (see the Woodbury identity in simulation.cpp).
     SparseMatrix hessian(const Eigen::VectorXd& x, bool project_psd, bool include_grabs = true) const;
+    // What step() factorises: hessian(x, project_psd, false) with the pinned
+    // dofs' rows and columns removed and 1 on their diagonal (so their Newton
+    // step is exactly 0). Built much faster than via hessian(): the elements
+    // are written straight into a sparsity pattern made once per mesh,
+    // instead of sorting ~36 (row, col, value) entries per element every
+    // Newton iteration. Tests check that the two agree.
+    SparseMatrix constrained_hessian(const Eigen::VectorXd& x, bool project_psd) const;
 
     // Smallest/largest current-to-rest area ratio J over all triangles.
     // 1 = undeformed, < 1 compressed, > 1 stretched, <= 0 would be inverted.
@@ -419,16 +426,46 @@ private:
     Eigen::Vector2d point_at(const MaterialPoint& p, const Eigen::VectorXd& x) const;
     bool valid(const MaterialPoint& p) const;
     void apply_pins();
-    // Fixed dofs: drop their rows/columns and put 1 on the diagonal, so the
-    // Newton step for them is exactly zero.
-    SparseMatrix constrain(const SparseMatrix& H) const;
+    // One element's 6x6 stiffness block (nodal coordinates x0 y0 x1 y1 x2 y2).
+    Eigen::Matrix<double, 6, 6> element_hessian(const Element& e, const Eigen::VectorXd& x, bool project_psd) const;
+    // Everything in the Hessian that is not an element or a tether: grabs
+    // (optional), sutures and lip contact, appended as (row, col, value).
+    void coupling_triplets(const Eigen::VectorXd& x, bool project_psd, bool include_grabs,
+                           std::vector<Eigen::Triplet<double>>& trip) const;
+
+    // Solver workspace that step() keeps between iterations and frames: the
+    // Hessian's sparsity pattern and the sparse factorisation's "symbolic"
+    // part (fill-reducing ordering, elimination tree), which depend only on
+    // which entries are non-zero, not on their values. A cache, not state:
+    // a copy of the Simulation starts with an empty one. (Defined in the .cpp,
+    // which keeps Eigen's sparse Cholesky header out of this one.)
+    struct SolverCache {
+        struct Impl;
+        std::unique_ptr<Impl> impl;
+        SolverCache();
+        ~SolverCache();
+        SolverCache(const SolverCache&);
+        SolverCache& operator=(const SolverCache&);
+        Impl& get() const { return *impl; }
+    };
+    SolverCache cache_;
     double max_node_force(const Eigen::VectorXd& g) const;
     // The material law of one element, with prestretch and fibres included:
     // energy density, first Piola stress, stiffness, as functions of F.
     void update_material();
-    double element_energy_density(const Eigen::Matrix2d& F) const;
-    Eigen::Matrix2d element_piola(const Eigen::Matrix2d& F) const;
-    membrane::Mat4 element_stiffness(const Eigen::Matrix2d& F) const;
+    // k: the element's index in elements_, to reuse its wrinkling state
+    // (relaxed_state); -1 for a one-off evaluation (no cache).
+    double element_energy_density(const Eigen::Matrix2d& F, int k = -1) const;
+    Eigen::Matrix2d element_piola(const Eigen::Matrix2d& F, int k = -1) const;
+    membrane::Mat4 element_stiffness(const Eigen::Matrix2d& F, int k = -1) const;
+    const membrane::RelaxedState& relaxed_state(int k, const Eigen::Matrix2d& Fe) const;
+    struct RelaxCacheEntry {
+        Eigen::Matrix2d Fe = Eigen::Matrix2d::Constant(std::numeric_limits<double>::quiet_NaN());  // never matches
+        std::uint64_t generation = 0;
+        membrane::RelaxedState state;
+    };
+    mutable std::vector<RelaxCacheEntry> relax_cache_;  // per element (sized with elements_)
+    std::uint64_t material_generation_ = 1;             // ++ whenever update_material() runs
     double tether_weight(int node) const;  // node area x undermining reduction
 
     // Lip contact (see the Contact section of simulation.cpp).
@@ -513,28 +550,6 @@ private:
     // frame on it.
     double stall_best_ = std::numeric_limits<double>::infinity();
     int stall_count_ = 0;
-
-    // The factorization of the Newton matrix, kept between iterations. An
-    // LDL^T factorization has two parts: the symbolic analysis (the fill-
-    // reducing ordering and where the factor's nonzeros go, from the
-    // matrix's sparsity pattern only) and the numeric part (the values).
-    // The pattern only changes when the mesh, the sutures or the contact
-    // pairs do, so the analysis is redone only then (it is half the cost).
-    // Copying a Simulation copies no cache: the copy starts afresh.
-    struct FactorCache {
-        Eigen::SimplicialLDLT<SparseMatrix> ldlt;
-        std::vector<SparseMatrix::StorageIndex> outer, inner;  // the pattern analysed
-        FactorCache() = default;
-        FactorCache(const FactorCache&) {}
-        FactorCache& operator=(const FactorCache&) {
-            outer.clear();
-            inner.clear();
-            return *this;
-        }
-        // Factorize A (compressed), re-analysing only if its pattern is new.
-        void factorize(const SparseMatrix& A);
-    };
-    FactorCache factor_;
 };
 
 }  // namespace skinsim

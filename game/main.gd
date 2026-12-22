@@ -1964,8 +1964,8 @@ func _process(delta: float) -> void:
 	ui.set_stats("%s\n%d vertices, %d triangles, %d incisions, %d sutures\n" % [
 			sheet.get_solver_info(), sheet.get_vertex_count(), sheet.get_triangle_count(),
 			sheet.get_cut_count(), sheet.get_suture_count()] \
-		+ "%s: %d it/frame, %.2f ms, residual %s N%s\n" % [
-			"at rest" if s.converged else "solving", s.iterations, s.step_ms, _sci(s.residual), flags] \
+		+ "%s: %d it/frame, %.2f ms (+ mesh %.2f ms), residual %s N%s\n" % [
+			"at rest" if s.converged else "solving", s.iterations, s.step_ms, s.mesh_ms, _sci(s.residual), flags] \
 		+ "energy %.3f N·mm, area ratio %.2f–%.2f, grabs %d\n" % [
 			s.energy, s.min_area_ratio, s.max_area_ratio, s.grabs] \
 		+ _render_stats())
@@ -2189,7 +2189,7 @@ func _sci(x: float) -> String:
 
 
 ## An orthographic camera's `size` is the visible *height* in world units (mm).
-## Fit the sheet into the part of the window not covered by the side panel,
+## Fit the sheet into the part of the window not covered by the tool rail and strip,
 ## then slide the camera right so the sheet is centred in that free area.
 func _frame_sheet() -> void:
 	var vp := get_viewport().get_visible_rect().size
@@ -2372,7 +2372,7 @@ func _extend_mark(screen_pos: Vector2) -> void:
 	overlay.pen_weight = _mark_weight()
 
 
-## The marker line's weight from the pen's pressure (Pen panel switch):
+## The marker line's weight from the pen's pressure (Pen strip switch):
 ## pressing harder draws a bolder line, 0.6 to 1.8 times the usual. Only a
 ## pressure that changes along the stroke counts: a mouse reports a constant
 ## (or none), so its lines keep the usual weight.

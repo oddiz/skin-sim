@@ -463,6 +463,7 @@ private:
     skinsim::StepInfo last_step_;
     double last_step_ms_ = 0.0;
     double last_threads_ms_ = 0.0;  // the suture threads' rope physics, last frame
+    double last_mesh_ms_ = 0.0;
     double last_cut_ms_ = 0.0;
 
     Ref<ArrayMesh> render_mesh_;

@@ -75,6 +75,14 @@ Eigen::Matrix2d relaxed_piola(const Eigen::Matrix2d& F, const Material& m);
 // Relaxed stiffness d2W_rel/dF2, 4x4 symmetric, positive semi-definite.
 Mat4 relaxed_stiffness(const Eigen::Matrix2d& F, const Material& m);
 
+// The same three, given s = relax(F, m) already solved. relax() is the costly
+// part (an iterative search for the wrinkles), and the solver asks for the
+// energy, stress and stiffness at the same F in turn, so it keeps s
+// (Simulation::relaxed_state). Same results as the versions above.
+double relaxed_energy_density(const RelaxedState& s, const Material& m);
+Eigen::Matrix2d relaxed_piola(const Eigen::Matrix2d& F, const RelaxedState& s, const Material& m);
+Mat4 relaxed_stiffness(const Eigen::Matrix2d& F, const RelaxedState& s, const Material& m);
+
 // How much extra skin is bunched up in wrinkles: the largest relative excess
 // of material length over the distance it spans, in any direction
 // (0 = none, 0.1 = 10% more skin than room for it). This is where the real

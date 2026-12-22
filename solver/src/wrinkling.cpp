@@ -45,6 +45,19 @@ Mat4 sym_projector() {
     return P;
 }
 
+// Eigenvalues of a symmetric 2x2 matrix, smaller first, in closed form.
+// Eigen's general SelfAdjointEigenSolver runs an iterative QR algorithm meant
+// for any size; for 2x2 it was ~10% of the whole solver's time. The closed form
+// is the root of the characteristic polynomial
+//   lambda = (a + d)/2 -/+ sqrt(((a - d)/2)^2 + b^2),
+// written with hypot() so it neither overflows nor loses the small root's
+// sign for nearly singular matrices any worse than the iterative solver does.
+Vec2 sym_eigenvalues(const Mat2& A) {
+    const double mean = 0.5 * (A(0, 0) + A(1, 1));
+    const double r = std::hypot(0.5 * (A(0, 0) - A(1, 1)), 0.5 * (A(0, 1) + A(1, 0)));
+    return Vec2(mean - r, mean + r);
+}
+
 // Scale of stresses in this material, for tolerances.
 double stress_scale(const Material& m) { return m.mu + m.fibres.k1 + 1e-300; }
 
@@ -59,7 +72,9 @@ double slope_along(const Mat2& C, const Vec2& u, double beta, const Material& m)
 // wrinkles run along a principal direction), then 2D Newton to let the
 // direction rotate (fibres make the material anisotropic).
 Vec2 solve_wrinkle(const Mat2& C, const Mat2& S0, const Material& m) {
-    Eigen::SelfAdjointEigenSolver<Mat2> eig(S0);
+    // computeDirect: Eigen's closed-form 2x2 / 3x3 path (no QR iterations).
+    Eigen::SelfAdjointEigenSolver<Mat2> eig;
+    eig.computeDirect(S0);
     const Vec2 u = eig.eigenvectors().col(0);  // most compressive direction
 
     // 1D: phi(beta) = W(C + beta u u^T) is convex, phi'(0) < 0. Bracket the
@@ -99,7 +114,8 @@ Vec2 solve_wrinkle(const Mat2& C, const Mat2& S0, const Material& m) {
         }
         Mat2 H = 2.0 * d.S + Jw.transpose() * d.K * Jw;
         // Away from the solution H may be indefinite: clip its eigenvalues.
-        Eigen::SelfAdjointEigenSolver<Mat2> he(H);
+        Eigen::SelfAdjointEigenSolver<Mat2> he;
+        he.computeDirect(H);
         const double floor = 1e-8 * std::max(he.eigenvalues().cwiseAbs().maxCoeff(), 1e-300);
         H = he.eigenvectors() * he.eigenvalues().cwiseMax(floor).asDiagonal() * he.eigenvectors().transpose();
         const Vec2 step = -H.ldlt().solve(g);
@@ -187,13 +203,11 @@ RelaxedState relax(const Mat2& F, const Material& m) {
     // Taut: the stress S (and so the Cauchy stress F S F^T) has no negative
     // principal value. Checked first so that the unstressed state counts as
     // taut and keeps its stiffness.
-    Eigen::SelfAdjointEigenSolver<Mat2> se(d.S);
-    if (se.eigenvalues()[0] >= 0.0) return s;
+    if (sym_eigenvalues(d.S)[0] >= 0.0) return s;
 
     // Slack: shorter than natural (C <= I) in every direction. Then D = I - C
     // is allowed and reaches W = 0, the lowest possible.
-    Eigen::SelfAdjointEigenSolver<Mat2> ce(s.C);
-    if (ce.eigenvalues()[1] <= 1.0) {
+    if (sym_eigenvalues(s.C)[1] <= 1.0) {
         s.state = MembraneState::Slack;
         s.C_eff = Mat2::Identity();
         return s;
@@ -207,21 +221,26 @@ RelaxedState relax(const Mat2& F, const Material& m) {
 
 double relaxed_energy_density(const Mat2& F, const Material& m) {
     if (!(F.determinant() > 0.0)) return kInf;
-    const RelaxedState s = relax(F, m);
+    return relaxed_energy_density(relax(F, m), m);
+}
+
+double relaxed_energy_density(const RelaxedState& s, const Material& m) {
     if (s.state == MembraneState::Slack) return 0.0;
     return metric_derivatives(s.C_eff, m, false).W;
 }
 
-Mat2 relaxed_piola(const Mat2& F, const Material& m) {
-    const RelaxedState s = relax(F, m);
+Mat2 relaxed_piola(const Mat2& F, const Material& m) { return relaxed_piola(F, relax(F, m), m); }
+
+Mat2 relaxed_piola(const Mat2& F, const RelaxedState& s, const Material& m) {
     if (s.state == MembraneState::Slack) return Mat2::Zero();
     // W(F) = W(F^T F): P = dW/dF = 2 F dW/dC. In the relaxed case dW/dC is
     // taken at the effective state (envelope theorem).
     return 2.0 * F * metric_derivatives(s.C_eff, m, false).S;
 }
 
-Mat4 relaxed_stiffness(const Mat2& F, const Material& m) {
-    const RelaxedState s = relax(F, m);
+Mat4 relaxed_stiffness(const Mat2& F, const Material& m) { return relaxed_stiffness(F, relax(F, m), m); }
+
+Mat4 relaxed_stiffness(const Mat2& F, const RelaxedState& s, const Material& m) {
     if (s.state == MembraneState::Slack) return Mat4::Zero();
     const MetricDerivatives d = metric_derivatives(s.C_eff, m);
     Mat4 Kc = d.K;  // d2W_rel/dC2
@@ -274,8 +293,7 @@ double excess_length(const RelaxedState& s) {
             return std::sqrt(1.0 + std::max(r, 0.0)) - 1.0;
         }
         case MembraneState::Slack: {
-            Eigen::SelfAdjointEigenSolver<Mat2> ce(s.C);
-            const double lmin = ce.eigenvalues()[0];
+            const double lmin = sym_eigenvalues(s.C)[0];
             return lmin > 0.0 ? 1.0 / std::sqrt(lmin) - 1.0 : kInf;
         }
     }
