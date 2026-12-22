@@ -569,6 +569,10 @@ every frame until the next change.
 | Cheek rhomboid | cheek | 12 mm nodular BCC | 4 mm | rhomboid (Limberg) flap and which side to take it from |
 | Scalp rotation | scalp | 15 mm SCC | 6 mm | a long rotation flap in stiff skin, undermining |
 | Back melanoma WLE | back | 10 mm melanoma | 10 mm | a long ellipse under tension, undermining, suture strength |
+| Nasal tip bilobed | nasal tip (stiffened cheek) | 8 mm nodular BCC | 3 mm | bilobed (Zitelli) flap: moving tension to lax skin, the pivot dog-ear |
+| Upper lip V-Y island | upper lip (cheek) | 8 mm nodular BCC | 3 mm | V-Y island advancement on its pedicle, no undermining under the island |
+| Forehead A-T above the brow | forehead | 10 mm nodular BCC | 4 mm | A-T plasty with the bar along the brow; anatomy over the least tension |
+| Forehead H-plasty | forehead | 12 mm SCC | 4 mm | bilateral advancement along the forehead lines, Burow's triangles |
 
 Starting a case gives fresh skin of the right size and site, places the
 lesion and opens the Plan mode. The card shows the brief and goals;
@@ -589,7 +593,8 @@ still in). A tip explains each miss.
 The reference values come from `--probe-scenario <n>`: the simulator does
 the suggested approach (an ellipse closed with sutures every 5 mm, with the
 undermining the case asks for; a flap tried in 8 directions with its key
-sutures tied, the lowest tension winning) and prints what it measured. In the
+sutures tied, the lowest tension winning, unless the anatomy fixes the
+direction, as for the A-T above the brow) and prints what it measured. In the
 cases the patch's edges are free (held by tethering only): a finite patch
 with pinned edges is far stiffer than a body, and a 30 mm closure on it
 needed absurd forces. Prestressed skin then draws back a little from the
@@ -661,10 +666,9 @@ in `solver/include/skinsim/wrinkling.hpp`.
 
 - Z-plasty in the simulation (the flaps would need to pass over each other).
 - More scenarios (TODO; add as `game/scenarios/*.json`, then `--probe-scenario` for references):
-  - Bilobed flap for a nasal tip / alar defect; note flap for the nose.
-  - V-Y advancement (upper lip, cheek) and keystone island flap (limb, back).
-  - O-Z and A-T plasty (forehead, scalp, near the brow).
-  - H-plasty / bilateral advancement (forehead).
+  - Note flap for the nose (bilobed, V-Y, A-T and H-plasty cases are done).
+  - Keystone island flap (limb, back).
+  - O-Z plasty (scalp vertex).
   - Lower eyelid / lip lesions near a free margin (needs landmarks: see below).
   - Z-plasty for a scar contracture (once Z-plasty is simulated).
   - Dog-ear correction: a short ellipse to fix (Burow's triangles, M-plasty).
