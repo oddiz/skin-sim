@@ -142,18 +142,23 @@ build every push on its own (and fail: it has no Emscripten or Godot).
 The screen: tools on the left rail, in two modes switched at its top (or P):
 **Operate** (grab, cut, suture, undermine, excise, flap) and **Plan** (lesion,
 pen, line, rectangle, circle, ruler, angle, erase, margin). In Plan one finger on the
-skin only draws: the skin can't be pulled by accident; the current tool's settings and results
-in the panel on the right; **Fit**, **View** (colour map, mesh, solver
-details), **Tissue** (body-site presets and skin properties, raw model
-parameters under "Advanced") and **⋯** (reset, clear) along the top. The line
-at the bottom says what to do next with the current tool; short messages above
-it report what just happened. Every setting has an (i) button with a short
-explanation.
+skin only draws: the skin can't be pulled by accident. The current tool's
+settings are a slim strip along the top of the skin, always open (Cut and
+Erase have none). A number in it is a chip
+("Brush 8.0 mm"): tap it for its slider, or drag sideways on it to change it
+directly. Results (the selected suture, lesion margins after an excision,
+flaps, lips pressed together) show in a card at the top right of the skin
+while there is something to report. Along the top: **Cases**, **Fit**,
+**View** (colour map, mesh, solver details), **Tissue** (body-site presets,
+skin properties, rarely changed instrument and technique settings, raw model
+parameters under "Advanced") and **⋯** (reset, clear). The line at the bottom
+says what to do next with the current tool; short messages above it report
+what just happened. Every setting has an (i) button with a short explanation.
 
 On a phone (a window narrower than 820 points) the skin fills the screen: the
-tools are a bar along the bottom (swipe it sideways for more), and the tool's
-settings are a sheet above it. Tap or drag the sheet's handle to show more
-(peek, half, full). The interface is drawn at the screen's pixel density
+tools are a bar along the bottom (swipe it sideways for more), the tool's
+settings a strip above it (tap the tool again to fold it away), and the results card across the top of the skin
+(its chevron shows the details). The interface is drawn at the screen's pixel density
 (about 3 pixels per point on a phone), so it has the same physical size on
 every screen; `--ui-scale <x>` overrides it.
 
@@ -170,7 +175,7 @@ see [Pen and touch](#pen-and-touch-tablets).
 |---|---|
 | ↺ (top bar), twice; or Ctrl+R | **Start over**: fresh skin, everything cleared (incisions, flaps, sutures, undermining, lesions, markings, hooks). Tissue settings and view stay. The first tap says what it will do; tap again within 3 s |
 | Drag (Grab tool, G) | Grab and pull the skin with forceps; let go and it springs back |
-| Drag, then hold still ~0.6 s | Set a **skin hook**: a ring fills, and the grab stays when you let go (also while you suture or cut). Drag a hook to move it (Grab tool); tap it to let go (any tool). Grab panel: "Every grab holds", "Release all"; in any tool, "Release hooks" in the top bar lets them all go |
+| Drag, then hold still ~0.6 s | Set a **skin hook**: a ring fills, and the grab stays when you let go (also while you suture or cut). Drag a hook to move it (Grab tool); tap it to let go (any tool). Grab strip: "Every grab holds"; in any tool, "Release hooks" in the top bar lets them all go |
 | Two fingers / wheel / right drag | Pan and zoom the view; Home fits the skin again |
 | Drag (Cut tool, C), or Shift + drag | Draw an incision: the skin opens behind the blade as you draw (cut in ~3 mm pieces, one re-mesh per frame; the whole stroke is one undo step) |
 | Drag (Suture tool, S) | Press at the needle entry, release at the exit (a curved needle shows the bite): the thread drops in with the first throw of a surgeon's knot, loose |
@@ -180,19 +185,19 @@ see [Pen and touch](#pen-and-touch-tablets).
 | Del (or X, or "Cut") | Cut the selected suture out; Z ties it again |
 | T | Cycle the suture labels: smart / all / none |
 | Drag (Undermine tool, U) | Paint where the skin is freed from the tissue below (shaded darker) |
-| Tap (Lesion tool, L) | Plan: mark a lesion: type (nodular BCC, SCC, melanoma) and diameter in the panel. The looks draw it in the skin itself, so it stretches with the skin and goes exactly where it is excised |
+| Tap (Lesion tool, L) | Plan: mark a lesion: type (nodular BCC, SCC, melanoma) and diameter in its strip. The looks draw it in the skin itself, so it stretches with the skin and goes exactly where it is excised |
 | Tap or drag (Margin, N) | Plan: tap a lesion for a circle at the chosen margin round it (2, 4, 5, 10, 20 mm; dotted by default), or drag outward from it for any margin in 0.5 mm steps |
-| Drag (Excise tool, E) | Tip to tip: a fusiform excision (shape in the panel), cut and removed on release |
+| Drag (Excise tool, E) | Tip to tip: a fusiform excision (shape in its strip; tip angle in Tissue), cut and removed on release |
 | Tap (Excise tool) | Remove the piece of skin under the finger, if incisions have cut it free all round |
 | Drag (Flap tool, F) | From a lesion outward: designs the excision and a local flap in that direction (previewed), then cuts, removes and undermines on release (or draws it with the marker: "Plan with the marker") |
 | "Tie key sutures" (Flap section) | Lay the last flap's key sutures as loose first throws; tighten and tie each with the Suture tool |
 | Drag (Pen, M) | Plan: draw on the skin with a surgical marker (no effect on the skin). Markings are kept in tissue coordinates, so they stretch and move with the skin; where an incision crosses one it ends on each lip, and nothing is drawn across an open wound or an excised hole |
-| Drag (Line I, Rectangle B, Circle O) | Plan: a straight line; a rectangle corner to corner; a circle from its centre. Panel: colour, solid / dashed / dotted, Snap (lines click to 15° steps) |
+| Drag (Line I, Rectangle B, Circle O) | Plan: a straight line; a rectangle corner to corner; a circle from its centre. Strip: colour, solid / dashed / dotted, Snap (lines click to 15° steps) |
 | Drag (Ruler, D) | Plan: measure a distance, with mm ticks. The length shows while you drag; with View → Measurements the labels stay, giving the length as drawn and what it measures now once the skin has moved ("30.0 mm → 31.5 now") |
 | Drag, then drag again (Angle, A) | Plan: the first arm out of the corner, then the second arm (start anywhere). The angle shows while you drag (kept with View → Measurements, as drawn and now: "60° → 65° now"); Esc cancels a half-made angle |
 | Tap or rub (Erase) | Plan: erase the markings touched (undo brings them back) |
 | Z | Undo the last incision, suture, pull, undermining stroke, lesion, excision, flap or marking |
-| Esc / ? | Close panels and deselect / keyboard shortcuts |
+| Esc / ? | Close cards and sliders, deselect / help and keyboard shortcuts |
 | H | Next colour map: plain / tension (max principal) / von Mises / area change / squeezing (min principal) / excess skin |
 | W / R | Wireframe on/off / reset the deformation (incisions and sutures stay) |
 
@@ -235,8 +240,7 @@ Pen extras, where the platform reports them:
   the needle's entry, the brush, forceps or eraser size, the marker's nib, the
   thread end the pen would take hold of. Red when off the skin; it fades when
   the pen stays still.
-- **Pressure** sets the weight of a marker stroke (Pen panel: "Pressure sets
-  the weight"). It never affects cutting, stitching or pulling.
+- **Pressure** sets the weight of a marker stroke (Pen strip: "Pressure"). It never affects cutting, stitching or pulling.
 - **Eraser end** (Windows Ink, and the browser's eraser button) rubs out
   markings, whatever the tool.
 - **Barrel button**, where it reports as the right button (Windows Ink),
@@ -278,7 +282,7 @@ stroke starting within ~2 mm of an existing cut snaps onto it, so flap limbs joi
 
 A stitch is placed, tightened by hand and tied off: **place** (needle in,
 needle out), **tighten** (pull the thread), **let go** (the knot is tied).
-The step tracker in the Suture panel shows where the selected stitch is.
+The step tracker in the results card shows where the selected stitch is.
 
 - **Place.** The thread drops in with the first throw of a surgeon's knot (a
   double throw) lying loose: no tension, the wound still gapes.
@@ -320,7 +324,7 @@ the needle holes is finite and settles as the mesh is refined.
 
 ### Suture strength and labels
 
-Each suture has a thread size (USP 7-0 to 2-0, picked in the panel; 4-0 by
+Each suture has a thread size (USP 7-0 to 2-0, picked in the Suture strip; 4-0 by
 default). A thread snaps when its tension exceeds its knot-pull strength: the
 minimum the US Pharmacopeia requires of sterile Class I non-absorbable sutures
 (6-0: 2.0 N, 5-0: 3.9 N, 4-0: 5.9 N, 3-0: 9.4 N). Good threads are usually
@@ -339,7 +343,7 @@ moving (just after tying across a wide gap, say) the thread is momentarily
 stretched far more than it will be. Then only the most loaded suture snaps; the
 skin settles again with its neighbours taking up its load, and they may snap in
 turn. An overloaded closure therefore fails one suture at a time, worst first.
-"Sutures can snap" (Sutures section) turns this off: overloaded sutures then
+"Threads can snap" (Tissue → Instruments and technique) turns this off: overloaded sutures then
 hold and flash, with OVER on their label.
 
 Sutures are coloured by load (thread tension over breaking strength): green,
@@ -347,7 +351,7 @@ yellow at 50%, red at 100%, grey when slack. Text is shown only where it helps
 ("Smart" labels): the selected suture, any suture above 75% of its strength,
 and the one under the mouse. Labels read closing force and load (e.g.
 "3.4 N  86%"); the selected suture also shows its loop stress: the stress along
-the thread in the tissue the loop holds (+ stretched, - squeezed). The panel
+the thread in the tissue the loop holds (+ stretched, - squeezed). The results card
 shows the selected suture in full. The stress heatmaps
 show the Cauchy (true) stress in the skin (see "Reading the tension map").
 Where a single suture closes a gaping wound, the corner between the closed point
@@ -361,7 +365,7 @@ The lips of incisions cannot pass through each other ("Lip contact", on by
 default): a knot tied tighter than "edges touching" presses them together and
 squeezes the tissue in the loop (negative loop stress), forceps cannot push one
 lip across the other, and a flap can slide along the edge it is inset into.
-Lips pressed together are drawn blue, and the panel shows the contact pressure.
+Lips pressed together are drawn blue, and the results card shows the contact pressure.
 
 How it works: a lip node that has entered skin other than its own is pushed
 back by a stiff spring (a *penalty*) proportional to how deep it is, measured as
@@ -380,13 +384,13 @@ compression are still high: trust the sign and the location, not the magnitude.
 
 Mark a lesion, then design its excision with the Excise tool: drag from one tip
 of the fusiform (elliptical) excision to the other, ideally along the RSTL.
-Its shape comes from the panel: length to width (3 : 1 is classic) and the
-angle at each tip (about 30 degrees). On release the outline is cut and the
+Its shape: length to width in the Excise strip (3 : 1 is classic), and the
+angle at each tip in Tissue → Instruments and technique (about 30 degrees). On release the outline is cut and the
 skin inside removed. Any other shape works too: draw a closed outline with the
 scalpel (a stroke ending near its own start closes itself), then tap inside it
 with the Excise tool.
 
-After an excision the panel reports each lesion: excised with its margin (from
+After an excision the results card reports each lesion: excised with its margin (from
 the lesion's edge to the defect's edge), or INCOMPLETE if the defect's edge runs
 through it (the lesion is outlined in red). Prestressed skin retracts, so the
 defect opens wider than the skin removed; close it with sutures. The heatmap's
@@ -396,7 +400,7 @@ into a dog-ear; the "excess skin" heatmap shows how much skin bunches up there.
 
 ## Local flaps
 
-Mark a lesion, pick a flap in the Flap panel, then drag with the Flap tool
+Mark a lesion, pick a flap in the Flap strip, then drag with the Flap tool
 from the lesion outward, towards where the flap should come from. While you
 drag, the design is previewed: the defect (purple, the lesion plus the
 excision margin all round) and any Burow's triangles, the flaps (shaded
@@ -405,11 +409,14 @@ attached by) and the key sutures (dotted blue). On release the incisions are
 cut, the defect's skin is removed and the flaps, the defect and a margin
 around them are undermined, all as one undo step. Prestressed skin retracts,
 so the defect opens. "Tie key sutures" then lays the design's key sutures as
-loose first throws (thread from the Suture panel); tighten and tie each one
+loose first throws (thread from the Suture strip); tighten and tie each one
 with the Suture tool to pull the flaps into place, then close the rest.
 
-Each flap has a teaching card ("About this flap"): how the skin moves, where
-it is used, how it is drawn and what to watch for. "Plan with the marker"
+Each flap has a teaching card (the ⓘ beside the picker): how the skin moves, where
+it is used, how it is drawn and what to watch for. Its technical drawing shows
+the design the solver cuts, with its measurements (in proportion to the
+defect's width W, and in mm), angles and numbered steps; it follows the strip's
+settings and the lesion diameter live. "Plan with the marker"
 draws the design on the skin instead of cutting it (violet: cut, blue: key
 sutures), to cut along it yourself.
 
@@ -431,14 +438,14 @@ The Z-plasty is only drawn with the marker: its two flaps are lifted over each
 other, which a flat sheet cannot do (tied in the simulation they pull through
 each other at forces no thread survives). Interpolation flaps (paramedian
 forehead, nasolabial, Abbe) pass their pedicle over intact skin and are listed
-in the panel for reference only.
+in the teaching card ("Other local flaps") for reference only.
 
 An island flap (V-Y, keystone) is held by its *pedicle*: the fat and vessels
 beneath it. Here that is its tethering to the base, so its middle is not
 undermined; only a rim around it is. It therefore moves less than a flap
 raised on undermined skin, as in surgery.
 
-The panel shows each flap's design and its base stress: the mean largest
+The results card shows each flap's design and its base stress: the mean largest
 principal stress along its uncut base, a rough sign of how hard the closure
 pulls on the pedicle. It is not a model of the flap's blood supply.
 
@@ -536,7 +543,7 @@ skin at rest, the scripts spent ~7 ms per frame re-asking for things that had
 not changed (the legend recomputed the stress at every vertex, lesion
 outlines were re-located on the mesh, the value under the pointer searched
 the mesh). SkinSheet now keeps those answers until the skin changes
-(`get_render_version()`), and the scripts skip panel updates while it is at
+(`get_render_version()`), and the scripts skip read-out updates while it is at
 rest: ~1.6 ms per frame (desktop: 98 -> 240 fps). `--bench` also prints a
 per-section breakdown (`Prof` in game/prof.gd) and waits for the skin to
 come to rest (`--bench-frames N`).
@@ -594,7 +601,7 @@ The **Tension** map colours the largest principal stress; **Squeezing** the
 smallest; **Overall stress** the von Mises stress (View, or H to cycle).
 
 - **Only what the surgery added** (on by default): living skin is always under
-  tension (its prestress, Tissue panel), so with absolute stress every bit of
+  tension (its prestress, Tissue drawer), so with absolute stress every bit of
   skin is reddish. This subtracts the resting skin's own stress: untouched
   skin is neutral and the colours show what cutting, pulling and suturing
   changed.

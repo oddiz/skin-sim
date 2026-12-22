@@ -4,23 +4,28 @@ extends Control
 ## switched live as the window changes (a phone turning, a browser resized):
 ##
 ## Wide (a computer, a tablet on its side):
-##   +------+----------------------------------------+-----------+
-##   | tool | top bar: title  status  View  Tissue ? |  context  |
-##   | rail |                                        |  panel    |
-##   |      |               the skin                 | (current  |
-##   |      |                                        |   tool)   |
-##   | undo |          [ hint / messages ]           |           |
-##   +------+----------------------------------------+-----------+
+##   +------+---------------------------------------------------+
+##   | tool | top bar: title  status  Cases  View  Tissue  ?  ⋯ |
+##   | rail | [ the tool's settings ]               [ results ] |
+##   |      |                                                   |
+##   |      |                   the skin                        |
+##   | undo |   [ legend ]    [ hint / messages ]      (RSTL)   |
+##   +------+---------------------------------------------------+
+##
+## The tool's settings (context_panel.gd) are a strip under the top
+## bar, always open; tools with nothing to set have none. The results card (results_card.gd) shows only while there
+## is something to report. Tissue, View, Help and the flap card open over
+## the skin on demand.
 ##
 ## Narrow (a phone upright): the skin fills the screen; the tools are a bar
-## along the bottom, and the context panel is a sheet above it that is
-## pulled up (tap or drag its handle): a peek of the tool's name, half the
-## screen, or nearly all of it.
+## along the bottom, with the tool's settings in a strip above it (tapping
+## the tool again folds it away).
 ##   +-------------------------------+
 ##   | top bar                       |
+##   | [ results ]                   |
 ##   |           the skin            |
 ##   |      [ hint / messages ]      |
-##   |===== context sheet (peek) ====|
+##   | [ the tool's settings ]       |
 ##   | tools (scroll sideways) | undo|
 ##   +-------------------------------+
 ##
@@ -44,7 +49,7 @@ signal release_grabs_requested
 signal look_changed(index: int)
 signal effects_changed(on: bool)
 signal skin_type_changed(index: int)
-## Something was cleared from the menu or a panel: "cuts", "sutures",
+## Something was cleared from the ⋯ menu: "cuts", "sutures",
 ## "undermining", "lesions" or "markings" (main.gd trims its undo history).
 signal cleared(what: String)
 ## Hand dock: what fingers do (main.gd's FingerMode), Pin the holds, the
@@ -86,14 +91,14 @@ const NARROW_WIDTH := 820.0
 ## Space between the hand dock and the edge of the skin area.
 const DOCK_GAP := 8.0
 const BAR_HEIGHT := 64.0
-## Bottom sheet heights: peek (tool name only), half, full (fractions of the
-## space above the tool bar; peek in pixels).
-const SHEET_PEEK := 96.0
-const SHEET_HALF := 0.45
-const SHEET_FULL := 0.86
+## Wide layout: the settings strip with one row of settings.
+const STRIP_ROW := 48.0
 
 var sheet: SkinSheet
+## The current tool's settings strip.
 var context: ContextPanel
+## What the skin reports now (selected suture, lesions, flaps, lip contact).
+var results: ResultsCard
 var drawer: TissueDrawer
 ## Teaching cases: picker, brief and report card (main.gd connects to it).
 var scenario_card: ScenarioCard
@@ -161,13 +166,17 @@ var _stats_label: Label
 var _hint_card: PanelContainer
 var _hint_label: Label
 var _toasts: VBoxContainer
+var _help_content: VBoxContainer
 var _drawer_open := false
-var _sheet_state := 0          # bottom sheet: 0 peek, 1 half, 2 full
-var _sheet_height := SHEET_PEEK
-var _sheet_drag := false       # dragging the handle
-var _sheet_drag_from := 0.0
-var _sheet_height_from := 0.0
-var _sheet_dragged := false
+var _tool_shown := 0
+## Phone: the settings strip folded away (tap the selected tool again),
+## whatever the tool. In the wide layout it is always open.
+var _strip_folded := false
+## A tool gesture is under way on the skin: the strip and the results card
+## let the pointer through, and the strip fades while it is over it.
+var _tool_busy := false
+## Where the pointer (mouse, pen or a finger) last was, as input events give it.
+var _pointer_at := Vector2(-1, -1)
 
 
 func setup(p_sheet: SkinSheet) -> void:
@@ -180,8 +189,9 @@ func setup(p_sheet: SkinSheet) -> void:
 	context = ContextPanel.new()
 	add_child(context)
 	context.setup(sheet)
-	context.clear_requested.connect(clear)
-	context.handle.gui_input.connect(_on_handle_input)
+	results = ResultsCard.new()
+	add_child(results)
+	results.setup(sheet)
 	drawer = TissueDrawer.new()
 	add_child(drawer)
 	drawer.setup(sheet)
@@ -197,6 +207,10 @@ func setup(p_sheet: SkinSheet) -> void:
 	add_child(scenario_card)
 	_build_stats()
 	_build_hint()
+	# Above the other cards: a chip's slider, the flap's teaching card.
+	add_child(context.flap_info)
+	for p in context.popovers:
+		add_child(p)
 	dock = HandDock.new()
 	add_child(dock)
 	dock.setup()
@@ -273,10 +287,10 @@ func _build_rail() -> void:
 	var group := ButtonGroup.new()
 	for i in ContextPanel.TOOLS.size():
 		var t: Dictionary = ContextPanel.TOOLS[i]
-		var b := _rail_button(t.icon, t.name, "%s [%s]" % [t.name, t.key])
+		var b := _rail_button(t.icon, t.name, "%s%s\n%s" % [t.name, " [%s]" % t.key if t.key != "" else "", t.how])
 		b.toggle_mode = true
 		b.button_group = group
-		b.pressed.connect(func(): tool_selected.emit(i))
+		b.pressed.connect(func(): _on_tool_button(i))
 		b.gui_input.connect(_tool_drag_input.bind(b))
 		_tool_box.add_child(b)
 		_tool_buttons.append(b)
@@ -288,6 +302,17 @@ func _build_rail() -> void:
 	_undo.pressed.connect(func(): undo_requested.emit())
 	_rail_box.add_child(_undo)
 	_tool_buttons[0].set_pressed_no_signal(true)
+
+
+## A tool's button: pick that tool. On a phone the tool already picked folds
+## its settings strip away, or back.
+func _on_tool_button(i: int) -> void:
+	if i == _tool_shown and narrow:
+		_strip_folded = not _strip_folded
+		context.close_popovers()
+		_layout_overlays()
+		return
+	tool_selected.emit(i)
 
 
 ## Swipe to scroll the tools, starting on a button.
@@ -761,8 +786,17 @@ func _build_help() -> void:
 	_help_card.mouse_filter = Control.MOUSE_FILTER_STOP
 	_help_card.visible = false
 	add_child(_help_card)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_help_card.add_child(scroll)
+	var pad := MarginContainer.new()  # room for the scrollbar
+	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pad.add_theme_constant_override("margin_right", 10)
+	scroll.add_child(pad)
 	var v := VBoxContainer.new()
-	_help_card.add_child(v)
+	v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pad.add_child(v)
+	_help_content = v
 	var head := HBoxContainer.new()
 	var t := Style.label("Help", "Title")
 	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -776,6 +810,15 @@ func _build_help() -> void:
 	v.add_child(Style.label("PEN AND TOUCH", "SectionTitle"))
 	var pen := Style.label("The pen (or mouse) uses the tool. The hand dock beside the skin sets what fingers do: Tool (a finger uses the tool too), Move (one finger pans, two pan and zoom) or Hold (a finger holds the skin while it is down, for countertraction; Pin keeps it as a skin hook). While the pen cuts or places a stitch the view holds still. Hovering shows where the tool would go in. If the tablet ignores touch while the pen is near, hold the skin with skin hooks instead (Grab tool: hold still), then change tools. The arrows at the foot of the dock move it to the other side.", "Caption", true)
 	v.add_child(pen)
+	v.add_child(Style.label("TOOL SETTINGS", "SectionTitle"))
+	v.add_child(Style.label("A tool's settings show at the top of the skin (above the tool bar on a phone, where tapping the tool again folds them away). Tap a number for its slider, or drag sideways on it. Rarely changed settings are in Tissue → Instruments and technique. Results (the selected suture, excision margins, flaps) show in a card at the edge of the skin.", "Caption", true))
+	v.add_child(Style.label("SKIN HOOKS", "SectionTitle"))
+	v.add_child(Style.label("To hold the skin where it is, keep your finger still for a moment while grabbing (Grab tool): the ring fills and a hook is set. It stays when you let go, also while you suture. Drag a hook to move it; tap it to let go (in any tool). \"Release hooks\" in the top bar lets them all go.", "Caption", true))
+	v.add_child(Style.label("STITCHING", "SectionTitle"))
+	v.add_child(Style.label("1  Place: press at the needle's entry, drag across the wound, lift at the exit. The first throw of a surgeon's knot lies loose.\n"
+		+ "2  Tighten: drag the thread's end (the ring) away from the wound. Each mm you pull closes the gap by about a mm, once the slack is taken up; move back to ease off.\n"
+		+ "3  Let go: the knot is tied off (square) at that tension. Drag its knot again to pull it tighter; it eases back only to what it held.",
+		"Caption", true))
 	v.add_child(Style.label("KEYBOARD AND MOUSE", "SectionTitle"))
 	var grid := GridContainer.new()
 	grid.columns = 2
@@ -784,7 +827,8 @@ func _build_help() -> void:
 	for s in SHORTCUTS:
 		var k := Style.label(s[0], "Value")
 		grid.add_child(k)
-		var d := Style.label(s[1], "Caption")
+		var d := Style.label(s[1], "Caption", true)
+		d.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		grid.add_child(d)
 	v.add_child(grid)
 
@@ -873,6 +917,7 @@ func show_tool(tool: int) -> void:
 	for i in _tool_buttons.size():
 		_tool_buttons[i].visible = ContextPanel.TOOLS[i].plan == plan
 		_tool_buttons[i].set_pressed_no_signal(i == tool)
+	_tool_shown = tool
 	context.show_tool(tool)
 	dock.show_tool(tool)
 	if mode_changed:
@@ -897,15 +942,15 @@ func toggle_help() -> void:
 func set_drawer_open(open: bool) -> void:
 	_drawer_open = open
 	drawer.visible = open
-	context.visible = not open
 	if open:
+		_view_button.button_pressed = false
 		drawer.move_to_front()
 		drawer.refresh()
 	_layout()
 
 
 ## Open a panel by name (command line, for screenshots): "tissue", "view",
-## "help", "sheet" (phone: the context sheet half open), "sheet-full".
+## "help", "flap-info" (the Flap tool's teaching card).
 func open_panel(what: String) -> void:
 	match what:
 		"tissue":
@@ -914,15 +959,19 @@ func open_panel(what: String) -> void:
 			_view_button.button_pressed = true
 		"help":
 			_help_card.visible = true
-		"sheet":
-			set_sheet_state(1)
-		"sheet-full":
-			set_sheet_state(2)
+		"flap-info":
+			context.show_flap_info(true)
 
 
 ## Esc: close whatever is open. True if something was closed.
 func close_overlays() -> bool:
 	var closed := false
+	if context.open_chip() != null:
+		context.close_popovers()
+		closed = true
+	if context.flap_info.visible:
+		context.show_flap_info(false)
+		closed = true
 	if _help_card.visible:
 		_help_card.visible = false
 		closed = true
@@ -932,15 +981,16 @@ func close_overlays() -> bool:
 	if _drawer_open:
 		set_drawer_open(false)
 		closed = true
-	if narrow and _sheet_state > 0:
-		set_sheet_state(0)
-		closed = true
 	return closed
 
 
 ## True if a screen point is over a part of the UI (not over the skin).
 func is_over_ui(p: Vector2) -> bool:
-	for c in [_rail, context, drawer, _view_card, _help_card, scenario_card, dock]:
+	var cards: Array = [_rail, context, results, drawer, _view_card, _help_card, scenario_card, dock,
+		context.flap_info]
+	if context.open_chip() != null:
+		cards.append(context.open_chip().popover)
+	for c in cards:
 		if c.visible and c.get_global_rect().has_point(p):
 			return true
 	return _top.get_global_rect().has_point(p) and _over_top_button(p)
@@ -954,8 +1004,10 @@ func _over_top_button(p: Vector2) -> bool:
 
 
 ## The part of the window where the skin is visible (not under the rail,
-## the panel, the bottom bar, the sheet or the hand dock), for framing the
-## camera and placing the legend.
+## the bottom bar and the settings strip above it, or the hand dock), for
+## framing the camera and placing the legend. Cards that open over the skin
+## (the settings strip in the wide layout, results, Tissue, View) do not
+## count: they come and go without moving the skin.
 func free_rect(beside_card := true) -> Rect2:
 	var r := _skin_area(beside_card)
 	if dock == null or not dock.visible or _dock_floating:
@@ -975,71 +1027,38 @@ func _skin_area(beside_card := true) -> Rect2:
 		var top := 8.0 + Style.TOUCH + 4.0
 		if card:  # below the scenario card
 			top = maxf(top, scenario_card.position.y + scenario_card.size.y + 4.0)
-		var bottom := vp.y - BAR_HEIGHT - _sheet_height - 8.0
+		var bottom := vp.y - BAR_HEIGHT - _strip_height() - 8.0
 		return Rect2(0.0, top, vp.x, maxf(bottom - top, 80.0))
 	var left := float(Style.RAIL_WIDTH)
 	if card:  # beside the scenario card
 		left = scenario_card.position.x + scenario_card.size.x + 8.0
-	var right := vp.x - Style.PANEL_WIDTH - 24.0
-	return Rect2(left, 0.0, maxf(right - left, 100.0), vp.y)
+	return Rect2(left, 0.0, maxf(vp.x - left, 100.0), vp.y)
 
 
-## Where the camera frames the skin: the free area, minus the top bar that
-## floats over it in the wide layout (and as much at the bottom, so the skin
-## stays centred). A close fit then still keeps the bar clear of the skin.
+## Phone: the height the settings strip takes above the tool bar.
+func _strip_height() -> float:
+	return context.size.y + 4.0 if context != null and context.visible else 0.0
+
+
+## Phone: where the drawings at the top of the skin start (the colour map's
+## legend, the RSTL compass): below the results card when it shows.
+func overlay_top() -> float:
+	var y := free_rect().position.y + 4.0
+	if narrow and results.visible:
+		y = maxf(y, results.position.y + results.size.y + 6.0)
+	return y
+
+
+## Where the camera frames the skin: the free area, minus the top bar and the
+## settings strip that float over it in the wide layout, and the hint line at
+## the bottom. A close fit then still keeps them clear of the skin. One row is
+## always kept for the strip, so changing tools never moves the skin.
 func frame_rect() -> Rect2:
 	var fr := free_rect()
 	if narrow:
 		return fr  # (the top bar is already outside it)
 	var bar := 12.0 + Style.TOUCH + 8.0
-	return fr.grow_individual(0.0, -bar, 0.0, -bar)
-
-
-# --- bottom sheet (phone) ----------------------------------------------------
-
-## 0 = peek (the tool's name), 1 = half the screen, 2 = nearly all of it.
-func set_sheet_state(state: int) -> void:
-	_sheet_state = clampi(state, 0, 2)
-	_sheet_height = _sheet_target(_sheet_state)
-	_layout()
-
-
-func _sheet_target(state: int) -> float:
-	var room := get_viewport_rect().size.y - BAR_HEIGHT - 8.0 - Style.TOUCH - 16.0
-	match state:
-		1:
-			return maxf(SHEET_PEEK, room * SHEET_HALF)
-		2:
-			return maxf(SHEET_PEEK, room * SHEET_FULL)
-	return SHEET_PEEK
-
-
-## The handle: a tap steps peek -> half -> full -> peek; a drag resizes and,
-## on release, snaps to the nearest of the three.
-func _on_handle_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
-		if event.pressed:
-			_sheet_drag = true
-			_sheet_dragged = false
-			_sheet_drag_from = event.global_position.y
-			_sheet_height_from = _sheet_height
-		elif _sheet_drag:
-			_sheet_drag = false
-			if not _sheet_dragged:
-				set_sheet_state((_sheet_state + 1) % 3)
-				return
-			var best := 0
-			for s in 3:
-				if absf(_sheet_target(s) - _sheet_height) < absf(_sheet_target(best) - _sheet_height):
-					best = s
-			set_sheet_state(best)
-	elif event is InputEventMouseMotion and _sheet_drag:
-		var dy: float = _sheet_drag_from - event.global_position.y
-		if absf(dy) > 6.0:
-			_sheet_dragged = true
-		if _sheet_dragged:
-			_sheet_height = clampf(_sheet_height_from + dy, SHEET_PEEK, _sheet_target(2))
-			_layout()
+	return fr.grow_individual(0.0, -bar - STRIP_ROW - 8.0, 0.0, -bar)
 
 
 # --- layout ------------------------------------------------------------------
@@ -1055,11 +1074,8 @@ func _layout() -> void:
 		_layout_narrow(vp)
 	else:
 		_layout_wide(vp)
-	_help_card.reset_size()
-	_help_card.size.x = minf(_help_card.size.x, vp.x - 24.0)
 	var fr := free_rect()
-	_help_card.position = Vector2(clampf(fr.get_center().x - _help_card.size.x * 0.5, 12.0, vp.x),
-		clampf(fr.get_center().y - _help_card.size.y * 0.5, 8.0 + Style.TOUCH + 8.0, vp.y))
+	_fit_help(vp, fr)
 	_stats_card.position = Vector2(fr.position.x + 16.0, 12.0 + Style.TOUCH + 8.0)
 
 
@@ -1088,18 +1104,17 @@ func _switch_layout() -> void:
 	_cases_button.text = "" if narrow else "Cases"
 	_hooks_shown = -1  # the label is shorter on a phone
 	show_hooks(_hooks_count)
-	context.handle.visible = narrow
-	_sheet_state = 0
-	_sheet_height = SHEET_PEEK
+	results.set_compact(narrow)
 	set_heatmap(sheet.heatmap)
 
 
 func _layout_wide(vp: Vector2) -> void:
 	_rail.position = Vector2.ZERO
 	_rail.size = Vector2(Style.RAIL_WIDTH, vp.y)
-	for card in [context, drawer]:
-		card.position = Vector2(vp.x - Style.PANEL_WIDTH - 12.0, 12.0)
-		card.size = Vector2(Style.PANEL_WIDTH, vp.y - 24.0)
+	# The Tissue drawer: down the right side, under the top bar.
+	var below_bar := 12.0 + Style.TOUCH + 8.0
+	drawer.position = Vector2(vp.x - Style.PANEL_WIDTH - 12.0, below_bar)
+	drawer.size = Vector2(Style.PANEL_WIDTH, vp.y - below_bar - 12.0)
 	var fr := free_rect(false)  # (the top bar and View card ignore the scenario card)
 	_top.position = Vector2(fr.position.x + 16.0, 12.0)
 	_top.size = Vector2(fr.size.x - 20.0, Style.TOUCH)
@@ -1121,10 +1136,7 @@ func _place_scenario_card(at: Vector2, width: float, max_h: float) -> void:
 func _layout_narrow(vp: Vector2) -> void:
 	_rail.position = Vector2(0.0, vp.y - BAR_HEIGHT)
 	_rail.size = Vector2(vp.x, BAR_HEIGHT)
-	_sheet_height = clampf(_sheet_height, SHEET_PEEK, _sheet_target(2))
-	context.position = Vector2(6.0, vp.y - BAR_HEIGHT - _sheet_height - 4.0)
-	context.size = Vector2(vp.x - 12.0, _sheet_height)
-	context.handle.icon = Style.icon("chevron_down" if _sheet_state == 2 else "chevron_up")
+	_place_strip()
 	# The tissue drawer covers the screen above the tool bar.
 	drawer.position = Vector2(6.0, 6.0)
 	drawer.size = Vector2(vp.x - 12.0, vp.y - BAR_HEIGHT - 12.0)
@@ -1133,7 +1145,7 @@ func _layout_narrow(vp: Vector2) -> void:
 	_fit_view_card(minf(300.0, vp.x - 16.0), vp.y - BAR_HEIGHT - Style.TOUCH - 32.0)
 	_view_card.position = Vector2(vp.x - _view_card.size.x - 8.0, 8.0 + Style.TOUCH + 8.0)
 	var top := 8.0 + Style.TOUCH + 8.0
-	_place_scenario_card(Vector2(8.0, top), vp.x - 16.0, vp.y - BAR_HEIGHT - _sheet_height - top - 50.0)
+	_place_scenario_card(Vector2(8.0, top), vp.x - 16.0, vp.y - BAR_HEIGHT - _strip_height() - top - 50.0)
 
 
 ## The teaching case's card: its brief (null: hidden).
@@ -1150,6 +1162,7 @@ func _process(delta: float) -> void:
 
 func _layout_overlays() -> void:
 	_place_dock()
+	_place_strip()
 	# Hint pill and toasts: bottom centre of the skin area, sized to content.
 	var fr := free_rect()
 	var vp := get_viewport_rect().size
@@ -1174,16 +1187,158 @@ func _layout_overlays() -> void:
 	_toasts.position = Vector2(_centred_x(fr, _toasts.size.x),
 		_hint_card.position.y - _toasts.size.y - 8.0)
 	if _help_card.visible:
-		_help_card.reset_size()
-		_help_card.size.x = minf(_help_card.size.x, vp.x - 24.0)
-		_help_card.position.x = clampf(fr.get_center().x - _help_card.size.x * 0.5, 12.0, vp.x)
+		_fit_help(vp, fr)
+	_place_results(vp, fr)
+	_place_popover(vp)
+	if context.flap_info.visible:
+		var below_bar := 8.0 + Style.TOUCH + 8.0
+		if narrow:
+			context.flap_info.fit(vp.x - 16.0, vp.y - BAR_HEIGHT - _strip_height() - below_bar - 8.0)
+			context.flap_info.position = Vector2(8.0, below_bar)
+		else:
+			var w := minf(440.0, fr.size.x - 24.0)
+			var top := _below_strip(fr.end.x - w - 12.0)
+			context.flap_info.fit(w, vp.y - top - 64.0)
+			context.flap_info.position = Vector2(fr.end.x - w - 12.0, top)
+	if not narrow:
+		# What opens on the right stays clear of the strip.
+		if _drawer_open:
+			drawer.position.y = _below_strip(drawer.position.x)
+			drawer.size.y = vp.y - drawer.position.y - 12.0
+		_stats_card.position.y = _below_strip(_stats_card.position.x)
 	if _view_card.visible:
 		if narrow:
 			_fit_view_card(minf(300.0, vp.x - 16.0), vp.y - BAR_HEIGHT - Style.TOUCH - 32.0)
 			_view_card.position.x = vp.x - _view_card.size.x - 8.0
 		else:
-			_fit_view_card(300.0, vp.y - Style.TOUCH - 40.0)
-			_view_card.position.x = fr.end.x - _view_card.size.x - 4.0
+			var x := fr.end.x - 304.0
+			var top := _below_strip(x)
+			_fit_view_card(300.0, vp.y - top - 12.0)
+			_view_card.position = Vector2(x, top)
+
+
+## Wide layout: where a card whose left edge is at `x` starts: under the top
+## bar, or under the settings strip where that reaches so far.
+func _below_strip(x: float) -> float:
+	if context.visible and context.position.x + context.size.x + 8.0 > x:
+		return context.position.y + context.size.y + 8.0
+	return 12.0 + Style.TOUCH + 8.0
+
+
+## The tool's settings strip. Wide: under the top bar, always open, from the
+## left (past the hand dock or the scenario card there), as wide as its
+## content allows, wrapping onto a second row rather than running off the
+## skin. Narrow: across the screen above the tool bar. Hidden for tools
+## with nothing to set, and on a phone while folded away.
+func _place_strip() -> void:
+	var show := context.has_strip(_tool_shown) and not (narrow and _strip_folded)
+	context.visible = show
+	if not show:
+		return
+	var vp := get_viewport_rect().size
+	if narrow:
+		context.size = Vector2(vp.x - 12.0, 0.0)  # (as tall as its rows)
+		context.position = Vector2(6.0, vp.y - BAR_HEIGHT - context.size.y - 4.0)
+	else:
+		var left := float(Style.RAIL_WIDTH) + 8.0
+		if dock.visible and not _dock_floating and not _dock_right:
+			left = dock.position.x + dock.size.x + 8.0
+		if scenario_card.visible:
+			left = maxf(left, scenario_card.position.x + scenario_card.size.x + 8.0)
+		var right := vp.x - 12.0
+		if dock.visible and not _dock_floating and _dock_right:
+			right = dock.position.x - 8.0
+		context.size = Vector2(minf(context.natural_width(), maxf(right - left, 160.0)), 0.0)
+		context.position = Vector2(left, 12.0 + Style.TOUCH + 8.0)
+	# Faded while a stroke passes beneath it (it lets the pointer through then).
+	context.modulate.a = 0.25 if _tool_busy and context.get_global_rect().has_point(_pointer_at) else 1.0
+
+
+## The results card: top right of the skin, under the top bar (the legend,
+## the hint and messages, and the RSTL compass take the bottom); on a phone
+## across the top of the skin, compact.
+func _place_results(vp: Vector2, fr: Rect2) -> void:
+	if not results.visible:
+		return
+	var w := vp.x - 16.0 if narrow else minf(300.0, fr.size.x - 24.0)
+	results.custom_minimum_size.x = w
+	results.size = Vector2(w, 0.0)
+	if narrow:
+		results.position = Vector2(8.0, fr.position.y + 4.0)
+	else:
+		results.position = Vector2(fr.end.x - w - 12.0, _below_strip(fr.end.x - w - 12.0))
+	results.modulate.a = 0.25 if _tool_busy and results.get_global_rect().has_point(_pointer_at) else 1.0
+
+
+## The open chip's slider: under its chip, or above it near the bottom of
+## the screen; kept on screen.
+func _place_popover(vp: Vector2) -> void:
+	var chip := context.open_chip()
+	if chip == null:
+		return
+	if not chip.is_visible_in_tree():
+		context.close_popovers()
+		return
+	var p := chip.popover
+	p.reset_size()
+	var r := Rect2(_to_local(chip.get_global_rect().position), chip.size)
+	var at := Vector2(r.position.x, r.end.y + 6.0)
+	if at.y + p.size.y > vp.y - 8.0:
+		at.y = r.position.y - p.size.y - 6.0
+	at.x = clampf(at.x, 8.0, maxf(8.0, vp.x - p.size.x - 8.0))
+	p.position = at
+
+
+## The Help card: centred on the skin, as tall as its content within the
+## screen (it scrolls beyond that).
+func _fit_help(vp: Vector2, fr: Rect2) -> void:
+	var w := minf(520.0, vp.x - 24.0)
+	var top := 8.0 + Style.TOUCH + 8.0
+	var want := _help_content.get_combined_minimum_size().y + 2.0 * Style.PAD + 4.0
+	_help_card.size = Vector2(w, minf(want, vp.y - top - 64.0))  # (clear of the hint line)
+	_help_card.position = Vector2(clampf(fr.get_center().x - 0.5 * w, 12.0, maxf(12.0, vp.x - w - 12.0)),
+		clampf(fr.get_center().y - 0.5 * _help_card.size.y, top, maxf(top, vp.y - _help_card.size.y - 8.0)))
+
+
+## A tool gesture on the skin starts or ends (main.gd): meanwhile the strip
+## and the results card let the pointer through, so a stroke passing over
+## them carries on; they fade while it is over them.
+func set_tool_busy(on: bool) -> void:
+	if on == _tool_busy:
+		return
+	_tool_busy = on
+	for card in [context, results]:
+		_pass_pointer(card, on)
+
+
+func _pass_pointer(root: Control, on: bool) -> void:
+	var nodes: Array = root.find_children("*", "Control", true, false)
+	nodes.append(root)
+	for n in nodes:
+		if on:
+			n.set_meta("mouse_filter", n.mouse_filter)
+			n.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		elif n.has_meta("mouse_filter"):
+			n.mouse_filter = n.get_meta("mouse_filter")
+			n.remove_meta("mouse_filter")
+
+
+## Follows the pointer (for the fading cards), and a press anywhere but on
+## the open chip or its slider closes the slider (the press still does
+## whatever it does there).
+func _input(event: InputEvent) -> void:
+	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_pointer_at = event.position
+	var chip := context.open_chip() if context != null else null
+	if chip == null:
+		return
+	if not ((event is InputEventMouseButton or event is InputEventScreenTouch) and event.pressed):
+		return
+	var at: Vector2 = event.position
+	for c in [chip, chip.popover]:
+		if c.get_global_rect().has_point(at):
+			return
+	context.close_popovers()
 
 
 ## Left edge for something `width` wide centred on the skin area, kept on

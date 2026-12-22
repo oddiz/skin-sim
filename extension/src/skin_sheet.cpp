@@ -154,6 +154,7 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_flap_count"), &SkinSheet::get_flap_count);
     ClassDB::bind_method(D_METHOD("get_flap_info"), &SkinSheet::get_flap_info);
     ClassDB::bind_method(D_METHOD("get_flap_design_rest", "start", "end"), &SkinSheet::get_flap_design_rest);
+    ClassDB::bind_method(D_METHOD("get_flap_diagram"), &SkinSheet::get_flap_diagram);
     ClassDB::bind_method(D_METHOD("set_flap_burow", "on"), &SkinSheet::set_flap_burow);
     ClassDB::bind_method(D_METHOD("get_flap_burow"), &SkinSheet::get_flap_burow);
     ClassDB::bind_method(D_METHOD("set_flap_rhombus_deg", "deg"), &SkinSheet::set_flap_rhombus_deg);
@@ -722,6 +723,39 @@ Dictionary SkinSheet::get_flap_design_rest(const Vector3& p_start, const Vector3
     out["cuts"] = cuts;
     out["flaps"] = flaps;
     out["key_sutures"] = keys;
+    return out;
+}
+
+Dictionary SkinSheet::get_flap_diagram() const {
+    Dictionary out;
+    // (The direction's length matters for the Z-plasty only: its central limb.)
+    const skinsim::FlapDesign d = skinsim::design_flap(
+        static_cast<skinsim::FlapType>(flap_type_), Eigen::Vector2d::Zero(), Eigen::Vector2d(20.0, 0.0),
+        lesion_diameter_ + 2.0 * flap_margin_, flap_shape_);
+    if (!d.valid) return out;
+    auto point = [](const Eigen::Vector2d& X) {
+        return Vector2(static_cast<real_t>(X.x()), static_cast<real_t>(X.y()));
+    };
+    auto line = [&](const skinsim::Polyline& poly) {
+        PackedVector2Array pts;
+        for (const Eigen::Vector2d& X : poly) pts.push_back(point(X));
+        return pts;
+    };
+    auto all = [&](const std::vector<skinsim::Polyline>& polys) {
+        Array a;
+        for (const skinsim::Polyline& p : polys) a.push_back(line(p));
+        return a;
+    };
+    out["type"] = static_cast<int>(d.type);
+    out["defect"] = line(d.defect);
+    out["flaps"] = all(d.flaps);
+    out["bases"] = all(d.bases);
+    out["burow"] = all(d.burow);
+    out["incisions"] = all(d.incisions);
+    out["pivot"] = point(d.pivot);
+    out["ratio"] = d.length_to_width;
+    out["diameter_mm"] = d.defect_diameter;
+    out["lengthening"] = d.lengthening;
     return out;
 }
 

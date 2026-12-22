@@ -2,8 +2,9 @@ class_name TissueDrawer
 extends PanelContainer
 ## The skin's properties: body-site presets first, then the few settings
 ## that change how the skin behaves in plain words (tension lines, how
-## stretched and mobile it is), and every raw model parameter under
-## "Advanced" for research use.
+## stretched and mobile it is), the instruments' and technique's rarely
+## changed settings, and every raw model parameter under "Advanced" for
+## research use.
 ##
 ## Presets are JSON files (format in res://presets/README.md):
 ##   res://presets/*.json   built in, shipped with the app (read-only)
@@ -37,6 +38,23 @@ const BASIC := [
 		"tip": "Thicker dermis carries more force: the skin feels stiffer."},
 	{"prop": "wrinkling_pct", "label": "Buckles into wrinkles", "min": 0.0, "max": 99.0, "step": 1.0,
 		"fmt": "%.0f %%", "tip": "Squeezed skin buckles out of the plane (dog-ears) instead of pushing back like a solid block. 0 = flat sheet."},
+	{"prop": "undermined_tethering_pct", "label": "Attachment left where undermined", "min": 0.0, "max": 100.0,
+		"step": 1.0, "fmt": "%.0f %%", "tip": "How much attachment to the tissue below is left where you undermined, % of normal."},
+]
+## How the instruments and the technique behave: not the tissue, so not
+## stored in presets. The settings changed while working are in the tools'
+## strips instead.
+const TECHNIQUE := [
+	{"prop": "max_pull_force", "label": "Forceps: strongest pull", "min": 0.1, "max": 50.0, "step": 0.1,
+		"exp": true, "fmt": "%.1f N", "tip": "The forceps never pull harder than this: beyond it the skin lags behind your finger (shown in orange)."},
+	{"prop": "grab_stiffness", "label": "Forceps: grip firmness", "min": 0.1, "max": 100.0, "step": 0.1,
+		"exp": true, "fmt": "%.1f N/mm", "tip": "How tightly the skin follows the finger, until the strongest pull is reached."},
+	{"prop": "tip_angle_deg", "label": "Excision: tip angle", "min": 10.0, "max": 120.0, "step": 1.0,
+		"fmt": "%.0f°", "tip": "Angle at each end of the fusiform excision. About 30° is classic."},
+	{"prop": "flap_undermine_margin", "label": "Flap: undermine beyond", "min": 0.0, "max": 30.0, "step": 0.5,
+		"fmt": "%.1f mm", "tip": "The flaps and the defect are undermined, plus this much skin around them (island flaps keep their pedicle)."},
+	{"prop": "sutures_can_snap", "label": "Threads can snap", "type": "bool",
+		"tip": "A suture whose thread is pulled harder than its knot-pull strength breaks. Off: it holds, flashing OVER."},
 ]
 const ADVANCED := [
 	{"section": "Material model"},
@@ -108,6 +126,10 @@ func setup(p_sheet: SkinSheet) -> void:
 
 	box.add_child(Style.label("HOW THIS SKIN BEHAVES", "SectionTitle"))
 	for spec in BASIC:
+		_add_row(box, spec)
+
+	box.add_child(Style.label("INSTRUMENTS AND TECHNIQUE", "SectionTitle"))
+	for spec in TECHNIQUE:
 		_add_row(box, spec)
 
 	var adv := Button.new()

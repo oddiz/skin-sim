@@ -178,6 +178,17 @@ static func theme() -> Theme:
 	t.set_color("font_pressed_color", "SegmentButton", ACCENT)
 	t.set_color("font_hover_pressed_color", "SegmentButton", ACCENT)
 
+	# Chips in a tool's flyout strip: a setting's name and value (tap for its
+	# slider), or a switch (filled while on).
+	t.set_type_variation("Chip", "Button")
+	t.set_stylebox("normal", "Chip", box(RAISED, RADIUS, Color(0, 0, 0, 0), 10, 7))
+	t.set_stylebox("hover", "Chip", box(HOVER, RADIUS, Color(0, 0, 0, 0), 10, 7))
+	t.set_stylebox("pressed", "Chip", box(ACCENT_SOFT, RADIUS, ACCENT, 10, 7))
+	t.set_stylebox("hover_pressed", "Chip", box(ACCENT_SOFT, RADIUS, ACCENT, 10, 7))
+	t.set_font_size("font_size", "Chip", 13)
+	t.set_color("font_pressed_color", "Chip", ACCENT)
+	t.set_color("font_hover_pressed_color", "Chip", ACCENT)
+
 	# Option buttons (drop-downs) and their popup menus.
 	t.set_stylebox("normal", "OptionButton", box(RAISED))
 	t.set_stylebox("hover", "OptionButton", box(HOVER))

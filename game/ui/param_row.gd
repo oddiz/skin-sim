@@ -11,6 +11,9 @@ extends VBoxContainer
 ## "type": "bool" (switch), "enum" (drop-down, "options"), "segment"
 ## (row of buttons, "options"; "values" optional, default 0, 1, 2...).
 
+## The user changed the value (not emitted by refresh()).
+signal changed
+
 var sheet: SkinSheet
 var spec: Dictionary
 var _slider: HSlider
@@ -42,14 +45,18 @@ func _build() -> void:
 		"bool":
 			_switch = CheckButton.new()
 			_switch.focus_mode = Control.FOCUS_NONE
-			_switch.toggled.connect(func(on: bool): sheet.set(spec.prop, on))
+			_switch.toggled.connect(func(on: bool):
+				sheet.set(spec.prop, on)
+				changed.emit())
 			head.add_child(_switch)
 		"enum":
 			_option = OptionButton.new()
 			_option.focus_mode = Control.FOCUS_NONE
 			for o in spec.options:
 				_option.add_item(o)
-			_option.item_selected.connect(func(i: int): sheet.set(spec.prop, _values()[i]))
+			_option.item_selected.connect(func(i: int):
+				sheet.set(spec.prop, _values()[i])
+				changed.emit())
 			_option.custom_minimum_size.x = 150
 			head.add_child(_option)
 		"segment":
@@ -80,7 +87,9 @@ func _build() -> void:
 			b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			b.custom_minimum_size.y = 36
 			var v = values[i]
-			b.pressed.connect(func(): sheet.set(spec.prop, v))
+			b.pressed.connect(func():
+				sheet.set(spec.prop, v)
+				changed.emit())
 			seg.add_child(b)
 			_segments.append(b)
 		add_child(seg)
@@ -95,7 +104,8 @@ func _build() -> void:
 		_slider.focus_mode = Control.FOCUS_NONE
 		_slider.value_changed.connect(func(v: float):
 			sheet.set(spec.prop, v)
-			_show_value(v))
+			_show_value(v)
+			changed.emit())
 		add_child(_slider)
 	_tip = Style.label(spec.get("tip", ""), "Caption", true)
 	_tip.visible = false

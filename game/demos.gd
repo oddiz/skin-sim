@@ -29,7 +29,7 @@ extends Node
 ##   --skin-type <n>           1..6 (Fitzpatrick I-VI)
 ##   --msaa <0|1|2>, --fxaa    override the look's anti-aliasing (off, 2x, 4x; FXAA)
 ##   --plain                   demos leave the colour map off
-##   --open <panel>            open tissue | view | help | sheet | sheet-full
+##   --open <panel>            open tissue | view | help | flap-info
 ##   --tool <n>                pick a tool (0 grab .. 14 margin: Main.Tool)
 ##   --mode plan               start in the Plan mode
 ##   --cases                   show the scenario picker

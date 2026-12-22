@@ -43,9 +43,9 @@ extends Node3D
 ##           the suture labels. A thread pulled beyond its knot-pull
 ##           strength snaps.
 ##   UNDERMINE paint the areas where the skin is freed from the underlying
-##           tissue (brush size in the panel); they are shaded darker.
+##           tissue (brush size in its strip); they are shaded darker.
 ##   EXCISE  drag from one tip of a fusiform (elliptical) excision to the
-##           other: it is cut and removed on release (shape in the panel).
+##           other: it is cut and removed on release (shape in its strip).
 ##           Or tap inside any outline already cut free (e.g. a rhomboid
 ##           drawn with the scalpel) to remove it.
 ##   FLAP    drag from a lesion outward: designs the excision around it and
@@ -57,15 +57,15 @@ extends Node3D
 ## On desktop, Shift + drag cuts whatever the Operate tool.
 ##
 ## Plan tools (markings: kept in rest (tissue) coordinates, so they stretch
-## and move with the skin; colour, solid / dashed / dotted and snap in the panel):
-##   LESION  tap to mark a lesion (diameter in the panel).
+## and move with the skin; colour, solid / dashed / dotted and snap in the strip):
+##   LESION  tap to mark a lesion (diameter in its strip).
 ##   MARK    the pen: draw freehand.
 ##   LINE    drag a straight line; RECT corner to corner; CIRCLE centre out.
 ##   RULER   drag to measure: labelled with the length as drawn and now.
 ##   ANGLE   drag the first arm from the corner, then drag the second arm:
 ##           labelled with the angle as drawn and now.
 ##   ERASE   tap or rub across markings to erase them (undoable).
-##   MARGIN  tap a lesion: a circle at the panel's margin round it; or drag
+##   MARGIN  tap a lesion: a circle at the strip's margin round it; or drag
 ##           outward from it for any margin.
 ##
 ## Navigation: two fingers pan and pinch-zoom the view. With fingers on the
@@ -78,7 +78,7 @@ extends Node3D
 ##
 ## Pen extras where the platform reports them: hovering previews the tool at
 ## the tip; the eraser end rubs out markings whatever the tool; a pressure
-## that varies along a Pen stroke sets its line weight (Pen panel switch).
+## that varies along a Pen stroke sets its line weight (Pen strip switch).
 ##
 ## The user interface around the skin (tool rail, panels, hints) is built by
 ## ui/app_shell.gd; this script handles the skin: input, tools and undo.
@@ -190,7 +190,7 @@ var _erase_touch := -1                    # touch index rubbing out markings
 var _margin_touch := -1                   # touch index drawing a lesion's margin
 var _margin_lesion := {}                  # that lesion (get_lesion_info entry)
 var _margin_start := Vector2.ZERO         # screen, to tell a tap from a drag
-var _margin_mm := 4.0                     # panel choice (a tap uses it)
+var _margin_mm := 4.0                     # strip choice (a tap uses it)
 var _margin_style := 2                    # dotted
 var _last_tool := {true: Tool.MARK, false: Tool.GRAB}  # per mode (true = Plan), to return to
 var _mark_touch := -1                     # touch index drawing with the pen, -1 = none
@@ -260,7 +260,7 @@ var _hover_on_skin := false
 var _pen_seen := false                    # a pen the platform named has touched the skin
 var _finger_mode_chosen := false          # the user picked a finger mode (prefs)
 var _dock_wanted := false
-## Pen panel: a pressure that varies along a stroke sets its weight.
+## Pen strip: a pressure that varies along a stroke sets its weight.
 var pressure_width := true
 var _spark_at := Vector2(-1, -1)          # where the last cutting spark flew
 ## When the system last took away a finger that held the skin (s), and
@@ -286,7 +286,7 @@ var _hooks := {}                          # grab id -> true: held without a fing
 var _hook_tap := {}                       # touch index -> {"hook", "start"}: pressed on a hook, other tool
 var _picked := {}                         # touch index -> {"start", "target"}: moving a hook
 var _next_grab_id := 1000
-## Grab panel: every grab stays as a hook when released.
+## Grab strip: every grab stays as a hook when released.
 var hold_all := false
 
 
@@ -334,7 +334,6 @@ func _ready() -> void:
 	ui.fit_requested.connect(_frame_sheet)
 	ui.release_grabs_requested.connect(release_all_grabs)
 	ui.look_changed.connect(apply_look)
-	panel.release_grabs_requested.connect(release_all_grabs)
 	panel.hold_all_changed.connect(func(on: bool): hold_all = on)
 	ui.skin_type_changed.connect(func(i: int): look.set_skin_type(i))
 	var skin_type := Demos.arg("--skin-type")  # 1..6 (Fitzpatrick I-VI)
@@ -362,7 +361,7 @@ func _ready() -> void:
 		for _f in 3:  # (the card measures itself over two frames)
 			await get_tree().process_frame
 		_frame_sheet())
-	panel.remove_suture_requested.connect(_cut_selected_suture)
+	ui.results.remove_suture_requested.connect(_cut_selected_suture)
 	panel.thread_changed.connect(func(size: int):
 		sheet.suture_thread = size
 		if _selected_suture >= 0:
@@ -470,7 +469,7 @@ func set_planning(plan: bool) -> void:
 		ui.show_tool(tool)  # keep the switch showing the mode
 
 
-## Something was cleared (menu or panel): drop its steps from the undo history.
+## Something was cleared (the ⋯ menu): drop its steps from the undo history.
 func _on_cleared(what: String) -> void:
 	var kinds: Array = {
 		"cuts": ["cut", "excise", "flap"],  # clearing the incisions also puts excised skin back
@@ -1554,7 +1553,7 @@ func _select_suture(id: int) -> void:
 		for su in sheet.get_suture_info():
 			if su.id == id:
 				# The selected suture's thread becomes the one for new
-				# sutures too: what the panel shows is what you get.
+				# sutures too: what the strip shows is what you get.
 				sheet.suture_thread = su.thread
 				panel.show_thread(su.thread)
 
@@ -1582,7 +1581,7 @@ func _on_suture_snapped(id: int, a: Vector3, b: Vector3, tension_n: float, threa
 
 
 ## A small Cut button that floats next to the selected suture, so it can be
-## cut out without going to the panel (handy on touch).
+## cut out without going to the results card (handy on touch).
 func _build_suture_buttons() -> void:
 	_suture_buttons = HBoxContainer.new()
 	_suture_buttons.add_theme_constant_override("separation", 4)
@@ -1816,7 +1815,6 @@ func _update_hooks() -> void:
 			_hooks.erase(id)
 	overlay.hooks = _hooks
 	overlay.hook_progress = progress
-	panel.show_hooks(_hooks.size())
 	ui.show_hooks(_hooks.size())  # the top-bar button: any tool can let them go
 
 
@@ -1932,7 +1930,8 @@ func _process(delta: float) -> void:
 	Prof.begin("sutures panel")
 	var selected := _selected_info()
 	overlay.stitch = _stitch_ui(selected)
-	panel.show_selected_suture(selected)
+	ui.results.show_selected_suture(selected)
+	ui.set_tool_busy(_tool_id != -1)
 	_place_suture_buttons(selected)
 	Prof.end("sutures panel")
 	Prof.begin("panels")
@@ -1941,11 +1940,13 @@ func _process(delta: float) -> void:
 	var version := sheet.get_render_version()
 	if version != _panels_version:
 		_panels_version = version
-		panel.show_contact(sheet.get_contact_info())
+		ui.results.show_contact(sheet.get_contact_info())
 		_lesions = sheet.get_lesion_info()
-		panel.show_lesions(_lesions)
+		ui.results.show_lesions(_lesions)
 		look.set_lesions(_lesions)
-		panel.show_flaps(sheet.get_flap_info())
+		var flaps := sheet.get_flap_info()
+		ui.results.show_flaps(flaps)
+		panel.show_flap_count(flaps.size())
 	var lesions := _lesions
 	Prof.end("panels")
 	Prof.begin("hint+stats")
@@ -2334,7 +2335,7 @@ func _plan_flap(a: Vector3, b: Vector3) -> void:
 	_status = "Flap planned on the skin: violet = cut, blue = key sutures. Cut along it, then excise the defect."
 
 
-## Lay the last flap's key sutures (the panel's thread) as loose first
+## Lay the last flap's key sutures (the Suture strip's thread) as loose first
 ## throws, for tightening and locking by hand with the Suture tool.
 func _tie_key_sutures() -> void:
 	if sheet.get_flap_count() == 0:

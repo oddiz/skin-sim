@@ -622,9 +622,9 @@ func _draw_legend(font: Font) -> void:
 	var fr := ui.free_rect()
 	var w := clampf(fr.size.x * 0.45, 170.0, 240.0)
 	var h := 10.0
-	# Bottom-left of the skin area; on a phone, top-left (the bottom is busy
-	# with hints and the tool sheet).
-	var y := fr.position.y + 4.0 if ui.narrow else fr.end.y - 104.0
+	# Bottom-left of the skin area; on a phone, top-left, below the results
+	# card (the bottom is busy with hints and the settings strip).
+	var y := ui.overlay_top() if ui.narrow else fr.end.y - 104.0
 	var card := Rect2(Vector2(fr.position.x + 12.0, y), Vector2(w + 28.0, 92.0))
 	draw_style_box(Style.box(Color(Style.SURFACE, 0.94), Style.RADIUS_CARD, Style.BORDER), card)
 	var origin := card.position + Vector2(14, 36)
@@ -657,7 +657,7 @@ func _draw_rstl(font: Font) -> void:
 	# on a phone, smaller and top-right (the bottom is busy).
 	var fr := ui.free_rect()
 	var k := 0.75 if ui.narrow else 1.0
-	var centre := Vector2(fr.end.x - 32.0, fr.position.y + 36.0) if ui.narrow \
+	var centre := Vector2(fr.end.x - 32.0, ui.overlay_top() + 32.0) if ui.narrow \
 		else Vector2(fr.end.x - 52.0, fr.end.y - 64.0)
 	# Screen y points down while the sheet's y points up: flip the angle.
 	var a := deg_to_rad(sheet.fibre_angle_deg)

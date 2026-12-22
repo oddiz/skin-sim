@@ -249,6 +249,10 @@ public:
     // defect, Burow's triangles, incisions), flaps (outlines), key_sutures
     // (pairs). Empty if the drag does not start on skin.
     Dictionary get_flap_design_rest(const Vector3& p_start, const Vector3& p_end) const;
+    // The current flap type and shape designed on its own, for a drawing: the
+    // defect (lesion diameter plus margin) centred on the origin, the flap
+    // towards +x, mm, y up. Independent of the skin and its lesions.
+    Dictionary get_flap_diagram() const;
     void set_flap_type(int p_type) { flap_type_ = std::clamp(p_type, 0, skinsim::kFlapTypeCount - 1); }
     int get_flap_type() const { return flap_type_; }
     void set_flap_margin(double p_mm) { flap_margin_ = std::clamp(p_mm, 0.0, 20.0); }

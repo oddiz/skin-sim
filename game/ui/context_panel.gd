@@ -1,21 +1,21 @@
 class_name ContextPanel
 extends PanelContainer
-## The settings and results for the current tool, and nothing else: picking
-## the Suture tool shows the thread and the selected stitch's knot;
-## picking Flap shows the flap's type and shape. One "page" per tool, built
+## The current tool's settings, as a slim strip across the top of the skin,
+## under the top bar (above the tool bar on a phone): only what a tool needs at
+## hand while working, e.g. the Suture tool's thread, the Pen's colour. Tools
+## with nothing to set (Cut, Erase) have no strip. One "page" per tool, built
 ## once; switching tools only swaps which page is visible.
 ##
-## Tissue properties live in the Tissue drawer (tissue_drawer.gd), view
-## options in the top bar: they apply whatever the tool.
+## Numbers are chips (value_chip.gd): tap one for its slider, or drag on it.
+## Rarely changed settings live in the Tissue drawer (tissue_drawer.gd), view
+## options in the top bar's View card, readouts in the results card
+## (results_card.gd), and the flap teaching text in its own card
+## (flap_info_card.gd).
 
-signal remove_suture_requested
 signal thread_changed(usp_size: int)
 signal label_mode_changed(mode: int)
 signal tie_key_sutures_requested
-signal release_grabs_requested
 signal hold_all_changed(on: bool)
-## A "Clear ..." button: what = "cuts", "sutures", "undermining", "lesions", "markings".
-signal clear_requested(what: String)
 signal pen_color_changed(index: int)
 signal line_style_changed(index: int)
 signal snap_changed(on: bool)
@@ -26,6 +26,7 @@ signal pressure_width_changed(on: bool)
 
 ## Matches main.gd's Tool enum (the numbers are used by --tool: only add at
 ## the end). "plan" tools are in the Plan mode's bar, the others in Operate.
+## "how" is the rail button's tooltip.
 const TOOLS := [
 	{"name": "Grab", "icon": "grab", "key": "G", "plan": false,
 		"how": "Drag the skin with forceps. The pull is spread over a small patch, like forceps jaws."},
@@ -73,144 +74,132 @@ const LESION_TYPES := [
 const THREADS := [6, 5, 4, 3]
 const PEN_COLORS := [Color("#7b3fe4"), Color("#1f6feb"), Color("#1a1a1a")]
 const PEN_NAMES := ["Violet", "Blue", "Black"]
+const FLAP := 6
 
 var sheet: SkinSheet
-## Phone layout: grab bar at the top of the sheet (app_shell.gd drives it).
-var handle: Button
-
-var _pages: Array[Control] = []
-var _rows: Array[ParamRow] = []
-var _scroll: ScrollContainer
-var _thread_buttons: Array[Button] = []
-var _label_buttons: Array[Button] = []
-var _suture_card: PanelContainer
-var _suture_title: Label
-var _suture_steps: Label
-var _suture_detail: Label
-var _load_bar: ProgressBar
-var _suture_actions: Array[Button] = []
-var _contact_label: Label
-var _hooks_label: Label
-var _hooks_shown := -1
-var _lesion_labels: Array[Label] = []
-var _flap_label: Label
-var _flap_rows := {}  # prop -> ParamRow (shape rows shown only for the flaps they apply to)
-var _flap_picker: OptionButton
-var _flap_short: Label
-var _flap_card: PanelContainer
-var _flap_text := {}  # "moves", "uses", "design", "watch" -> Label
+## Every chip's slider card; the shell adds them over the skin and places
+## the open one under its chip.
+var popovers: Array[Control] = []
+## The flap teaching card (the shell adds and places it).
+var flap_info: FlapInfoCard
 ## Flap tool: draw the design with the marker instead of cutting it.
 var flap_plan_only := false
+
+var _tool := 0
+var _pages: Array[Control] = []
+var _chips: Array[ValueChip] = []
+var _open_chip: ValueChip
+var _prop_toggles: Array = []  # [Button, prop]: switches bound to a SkinSheet bool
+var _thread_buttons: Array[Button] = []
+var _label_buttons: Array[Button] = []
+var _flap_picker: OptionButton
+var _flap_info_button: Button
+var _flap_parts := {}  # prop -> the chip or switch (shown only for the flaps it applies to)
+var _tie_button: Button
 var _pen_buttons: Array[Button] = []    # every drawing page's colour buttons, in turn
 var _style_buttons: Array[Button] = []  # ...line style buttons
-var _snap_switches: Array[CheckButton] = []
+var _snap_switches: Array[Button] = []
 var _color_shown := 0
 var _style_shown := 0
 var _snap_shown := true
 var _margin_buttons: Array[Button] = []
-var _pressure_switch: CheckButton
+var _pressure_switch: Button
 
 
 func setup(p_sheet: SkinSheet) -> void:
 	sheet = p_sheet
-	theme_type_variation = "Card"
 	mouse_filter = Control.MOUSE_FILTER_STOP  # clicks here never reach the skin
-	var outer := VBoxContainer.new()
-	outer.add_theme_constant_override("separation", 4)
-	add_child(outer)
-	# On a phone the panel is a sheet pulled up from the bottom: this handle
-	# (tap or drag) resizes it. Hidden on wide screens.
-	handle = Button.new()
-	handle.theme_type_variation = "FlatButton"
-	handle.focus_mode = Control.FOCUS_NONE
-	handle.icon = Style.icon("chevron_up")
-	handle.expand_icon = true
-	handle.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	handle.add_theme_constant_override("icon_max_width", 18)
-	handle.custom_minimum_size.y = 24
-	handle.tooltip_text = "Show more / less"
-	handle.visible = false
-	outer.add_child(handle)
-	_scroll = ScrollContainer.new()
-	_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	outer.add_child(_scroll)
-	var stack := VBoxContainer.new()
-	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var pad := MarginContainer.new()  # room for the scrollbar
-	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	pad.add_theme_constant_override("margin_right", 10)
-	_scroll.add_child(pad)
-	pad.add_child(stack)
+	add_theme_stylebox_override("panel", Style.box(Color(Style.SURFACE, 0.96), Style.RADIUS_CARD, Style.BORDER, 8, 6))
+	flap_info = FlapInfoCard.new()
+	flap_info.setup(sheet)
+	flap_info.closed.connect(func(): show_flap_info(false))
 	for i in TOOLS.size():
-		var page := VBoxContainer.new()
-		page.add_theme_constant_override("separation", 12)
-		page.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_header(page, TOOLS[i])
-		stack.add_child(page)
+		var page := HFlowContainer.new()
+		page.add_theme_constant_override("h_separation", 12)
+		page.add_theme_constant_override("v_separation", 6)
+		add_child(page)
 		_pages.append(page)
 	_build_grab(_pages[0])
-	_build_cut(_pages[1])
 	_build_suture(_pages[2])
 	_build_undermine(_pages[3])
 	_build_lesion(_pages[4])
 	_build_excise(_pages[5])
-	_build_flap(_pages[6])
+	_build_flap(_pages[FLAP])
 	for t in DRAW_TOOLS:
 		_build_draw(_pages[t])
 	_build_pressure(_pages[7])
-	_build_erase(_pages[13])
 	_build_margin(_pages[14])
 	show_thread(sheet.suture_thread)
 	show_tool(0)
 
 
+## Does this tool have settings to show?
+func has_strip(tool: int) -> bool:
+	return _pages[tool].get_child_count() > 0
+
+
+## The strip's width with the current tool's settings on one row.
+func natural_width() -> float:
+	var w := 0.0
+	var n := 0
+	for c in _pages[_tool].get_children():
+		if c is Control and c.visible:
+			w += c.get_combined_minimum_size().x
+			n += 1
+	var box := get_theme_stylebox("panel")
+	return w + 12.0 * maxf(n - 1, 0) + box.get_minimum_size().x + 1.0
+
+
 # --- building blocks ------------------------------------------------------
 
-func _header(page: VBoxContainer, t: Dictionary) -> void:
-	var row := HBoxContainer.new()
-	var icon := TextureRect.new()
-	icon.texture = Style.icon(t.icon)
-	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-	icon.custom_minimum_size = Vector2(22, 22)
-	icon.modulate = Style.ACCENT
-	row.add_child(icon)
-	row.add_child(Style.label(t.name, "Title"))
-	page.add_child(row)
-	page.add_child(Style.label(t.how, "Caption", true))
+## Controls that belong together on one line of the strip, with an optional
+## caption before them ("Thread", "Labels").
+func _group(page: Container, caption: String) -> HBoxContainer:
+	var g := HBoxContainer.new()
+	g.add_theme_constant_override("separation", 3)
+	if caption != "":
+		var l := Style.label(caption, "Caption")
+		l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		g.add_child(l)
+		var gap := Control.new()
+		gap.custom_minimum_size.x = 3
+		g.add_child(gap)
+	page.add_child(g)
+	return g
 
 
-func _section(page: VBoxContainer, title: String) -> void:
-	var l := Style.label(title.to_upper(), "SectionTitle")
-	page.add_child(l)
+func _chip(page: Container, spec: Dictionary) -> ValueChip:
+	var c := ValueChip.make(sheet, spec)
+	c.popover_toggled.connect(_toggle_popover)
+	page.add_child(c)
+	_chips.append(c)
+	popovers.append(c.popover)
+	return c
 
 
-func _row(page: VBoxContainer, spec: Dictionary) -> ParamRow:
-	var r := ParamRow.make(sheet, spec)
-	page.add_child(r)
-	_rows.append(r)
-	return r
-
-
-func _button(page: Container, text: String, icon_name: String, on_press: Callable,
-		variation := "") -> Button:
+## A switch as a chip, filled while on.
+func _switch(page: Container, text: String, tip: String, on: bool, toggled: Callable) -> Button:
 	var b := Button.new()
 	b.text = text
-	if icon_name != "":
-		b.icon = Style.icon(icon_name)
-		b.expand_icon = true
-		b.add_theme_constant_override("icon_max_width", 18)
-	b.theme_type_variation = variation
+	b.tooltip_text = tip
+	b.theme_type_variation = "Chip"
+	b.toggle_mode = true
 	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size.y = 40
-	b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	b.pressed.connect(on_press)
+	b.custom_minimum_size.y = 36
+	b.button_pressed = on
+	b.toggled.connect(toggled)
 	page.add_child(b)
 	return b
 
 
-func _segment_row(options: Array, on_pick: Callable) -> Array[Button]:
+## A switch bound to a SkinSheet bool property.
+func _prop_switch(page: Container, prop: String, text: String, tip: String) -> Button:
+	var b := _switch(page, text, tip, sheet.get(prop), func(on: bool): sheet.set(prop, on))
+	_prop_toggles.append([b, prop])
+	return b
+
+
+func _segment_row(parent: Container, options: Array, on_pick: Callable) -> Array[Button]:
 	var buttons: Array[Button] = []
 	var group := ButtonGroup.new()
 	for i in options.size():
@@ -220,254 +209,137 @@ func _segment_row(options: Array, on_pick: Callable) -> Array[Button]:
 		b.toggle_mode = true
 		b.button_group = group
 		b.focus_mode = Control.FOCUS_NONE
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		b.custom_minimum_size.y = 36
+		b.custom_minimum_size = Vector2(40, 36)
 		b.pressed.connect(func(): on_pick.call(i))
+		parent.add_child(b)
 		buttons.append(b)
 	return buttons
 
 
+## The marker's colour: a swatch per pen, no text.
+func _color_row(parent: Container) -> Array[Button]:
+	var pens := _segment_row(parent, ["", "", ""], func(i: int):
+		pen_color_changed.emit(i)
+		show_plan_settings(i, _style_shown, _snap_shown))
+	for i in pens.size():
+		pens[i].icon = Style.icon("mark")
+		pens[i].expand_icon = true
+		pens[i].icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		pens[i].add_theme_constant_override("icon_max_width", 16)
+		pens[i].tooltip_text = PEN_NAMES[i] + " marker"
+		pens[i].add_theme_color_override("icon_normal_color", PEN_COLORS[i].lightened(0.3))
+		pens[i].add_theme_color_override("icon_hover_color", PEN_COLORS[i].lightened(0.45))
+		pens[i].add_theme_color_override("icon_pressed_color", PEN_COLORS[i].lightened(0.3))
+		pens[i].add_theme_color_override("icon_hover_pressed_color", PEN_COLORS[i].lightened(0.45))
+	pens[0].set_pressed_no_signal(true)
+	_pen_buttons.append_array(pens)
+	return pens
+
+
 # --- pages ----------------------------------------------------------------
 
-func _build_grab(page: VBoxContainer) -> void:
-	_row(page, {"prop": "grab_radius", "label": "Forceps size", "min": 0.0, "max": 10.0, "step": 0.1,
-		"fmt": "%.1f mm", "tip": "Radius of the patch of skin the pull is spread over. Applies to the next grab. 0 = a single point."})
-	_row(page, {"prop": "max_pull_force", "label": "Strongest pull", "min": 0.1, "max": 50.0, "step": 0.1,
-		"exp": true, "fmt": "%.1f N", "tip": "The forceps never pull harder than this: beyond it the skin lags behind your finger (shown in orange)."})
-	_row(page, {"prop": "grab_stiffness", "label": "Grip firmness", "min": 0.1, "max": 100.0, "step": 0.1,
-		"exp": true, "fmt": "%.1f N/mm", "tip": "How tightly the skin follows the finger, until the strongest pull is reached."})
-	page.add_child(Style.label("SKIN HOOKS", "SectionTitle"))
-	page.add_child(Style.label("To hold the skin where it is, keep your finger still for a moment while grabbing: the ring fills and a hook is set. It stays when you let go, also while you suture. Drag a hook to move it; tap it to let go (in any tool). \"Release\" in the top bar lets them all go, in any tool.",
-		"Caption", true))
-	var hold := HBoxContainer.new()
-	var hl := Style.label("Every grab holds")
-	hl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hold.add_child(hl)
-	var hold_switch := CheckButton.new()
-	hold_switch.focus_mode = Control.FOCUS_NONE
-	hold_switch.tooltip_text = "Each grab becomes a skin hook when you let go, without waiting."
-	hold_switch.toggled.connect(func(on: bool): hold_all_changed.emit(on))
-	hold.add_child(hold_switch)
-	page.add_child(hold)
-	_hooks_label = Style.label("", "Caption", true)
-	page.add_child(_hooks_label)
-	_button(page, "Release all", "close", func(): release_grabs_requested.emit())
+func _build_grab(page: Container) -> void:
+	_chip(page, {"prop": "grab_radius", "short": "Forceps", "label": "Forceps size", "min": 0.0, "max": 10.0,
+		"step": 0.1, "fmt": "%.1f mm",
+		"tip": "Radius of the patch of skin the pull is spread over. Applies to the next grab. 0 = a single point."})
+	_switch(page, "Every grab holds",
+		"Each grab becomes a skin hook when you let go, without waiting. (Otherwise: keep still for a moment while grabbing.) Tap a hook to let it go.",
+		false, func(on: bool): hold_all_changed.emit(on))
 
 
-func _build_cut(page: VBoxContainer) -> void:
-	page.add_child(Style.label("On a computer, Shift + drag cuts with any tool.", "Caption", true))
-	_button(page, "Clear incisions", "trash", func(): clear_requested.emit("cuts"))
-
-
-func _build_suture(page: VBoxContainer) -> void:
-	_section(page, "Thread")
-	var threads := HBoxContainer.new()
-	threads.add_theme_constant_override("separation", 4)
+func _build_suture(page: Container) -> void:
+	var g := _group(page, "Thread")
 	var names: Array = []
 	for t in THREADS:
 		names.append("%d-0" % t)
-	_thread_buttons = _segment_row(names, func(i: int): thread_changed.emit(THREADS[i]))
-	for b in _thread_buttons:
-		threads.add_child(b)
-	page.add_child(threads)
-	var strengths: Array = []
-	for t in THREADS:
-		strengths.append("%d-0: %.1f N" % [t, SkinSheet.thread_strength(t)])
-	page.add_child(Style.label("Breaks at (knot-pull): " + ", ".join(strengths), "Caption", true))
-
-	_section(page, "Tying")
-	page.add_child(Style.label("1  Place: press at the needle's entry, drag across the wound, lift at the exit. The first throw of a surgeon's knot lies loose.\n"
-		+ "2  Tighten: drag the thread's end (the ring) away from the wound. Each mm you pull closes the gap by about a mm, once the slack is taken up; move back to ease off.\n"
-		+ "3  Let go: the knot is tied off (square) at that tension. Drag its knot again to pull it tighter; it eases back only to what it held.",
-		"Caption", true))
-	_row(page, {"prop": "sutures_can_snap", "label": "Threads can snap", "type": "bool",
-		"tip": "A suture whose thread is pulled harder than its knot-pull strength breaks. Off: it holds, flashing OVER."})
-
-	# The selected suture.
-	_suture_card = PanelContainer.new()
-	_suture_card.theme_type_variation = "Inset"
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 6)
-	_suture_card.add_child(v)
-	_suture_title = Style.label("", "")
-	_suture_title.add_theme_font_override("font", Style.FONT_SEMIBOLD)
-	v.add_child(_suture_title)
-	_suture_steps = Style.label("", "Caption", true)
-	v.add_child(_suture_steps)
-	_load_bar = ProgressBar.new()
-	_load_bar.min_value = 0.0
-	_load_bar.max_value = 1.0
-	_load_bar.show_percentage = false
-	_load_bar.custom_minimum_size.y = 8
-	_load_bar.add_theme_stylebox_override("background", Style.box(Color("#323a47"), 4, Color(0, 0, 0, 0), 0, 0))
-	v.add_child(_load_bar)
-	_suture_detail = Style.label("", "Caption", true)
-	v.add_child(_suture_detail)
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 6)
-	_suture_actions = [
-		_button(actions, "Cut", "scissors", func(): remove_suture_requested.emit()),
-	]
-	_suture_actions[0].tooltip_text = "Cut the suture out [Del]; undo ties it again"
-	v.add_child(actions)
-	page.add_child(_suture_card)
-
-	_section(page, "Labels on the skin")
-	var labels := HBoxContainer.new()
-	labels.add_theme_constant_override("separation", 4)
-	_label_buttons = _segment_row(["Smart", "All", "None"], func(i: int): label_mode_changed.emit(i))
+	_thread_buttons = _segment_row(g, names, func(i: int): thread_changed.emit(THREADS[i]))
+	for i in THREADS.size():
+		_thread_buttons[i].tooltip_text = "USP %d-0: breaks at %.1f N (knot-pull)" % [THREADS[i],
+			SkinSheet.thread_strength(THREADS[i])]
+	var l := _group(page, "Labels")
+	_label_buttons = _segment_row(l, ["Smart", "All", "None"], func(i: int): label_mode_changed.emit(i))
 	for b in _label_buttons:
-		labels.add_child(b)
-	page.add_child(labels)
-	page.add_child(Style.label("Smart: the selected suture, any near breaking point, and the one under the pointer. [T]",
-		"Caption", true))
+		b.tooltip_text = "Labels on the skin. Smart: the selected suture, any near breaking point, and the one under the pointer. [T]"
 	_label_buttons[0].set_pressed_no_signal(true)
-	_contact_label = Style.label("", "Caption", true)
-	page.add_child(_contact_label)
-	_button(page, "Clear sutures", "trash", func(): clear_requested.emit("sutures"))
-	show_selected_suture({})
 
 
-func _build_undermine(page: VBoxContainer) -> void:
-	_row(page, {"prop": "undermine_radius", "label": "Brush size", "min": 1.0, "max": 30.0, "step": 0.5,
-		"fmt": "%.1f mm", "tip": "Radius of the undermining brush."})
-	_row(page, {"prop": "undermined_tethering_pct", "label": "Attachment left", "min": 0.0, "max": 100.0,
-		"step": 1.0, "fmt": "%.0f %%", "tip": "How much attachment to the tissue below is left where you undermined, % of normal."})
-	_button(page, "Clear undermining", "trash", func(): clear_requested.emit("undermining"))
+func _build_undermine(page: Container) -> void:
+	_chip(page, {"prop": "undermine_radius", "short": "Brush", "label": "Brush size", "min": 1.0, "max": 30.0,
+		"step": 0.5, "fmt": "%.1f mm", "tip": "Radius of the undermining brush."})
 
 
-func _build_lesion(page: VBoxContainer) -> void:
-	_section(page, "Type")
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	var looks := Style.label(LESION_TYPES[0][1], "Caption", true)
-	var kinds := _segment_row(LESION_TYPES.map(func(t): return t[0]), func(i: int):
-		sheet.lesion_kind = i
-		looks.text = LESION_TYPES[i][1])
-	for b in kinds:
-		row.add_child(b)
+func _build_lesion(page: Container) -> void:
+	var g := _group(page, "")
+	var kinds := _segment_row(g, LESION_TYPES.map(func(t): return t[0]), func(i: int): sheet.lesion_kind = i)
+	for i in kinds.size():
+		kinds[i].tooltip_text = LESION_TYPES[i][1]
 	kinds[clampi(sheet.lesion_kind, 0, kinds.size() - 1)].set_pressed_no_signal(true)
-	page.add_child(row)
-	page.add_child(looks)
-	_row(page, {"prop": "lesion_diameter", "label": "Lesion diameter", "min": 0.5, "max": 40.0, "step": 0.5,
-		"fmt": "%.1f mm", "tip": "Size of the next lesion you mark."})
-	var l := Style.label("", "Caption", true)
-	page.add_child(l)
-	_lesion_labels.append(l)
-	_button(page, "Clear lesions", "trash", func(): clear_requested.emit("lesions"))
+	_chip(page, {"prop": "lesion_diameter", "short": "Diameter", "label": "Lesion diameter", "min": 0.5,
+		"max": 40.0, "step": 0.5, "fmt": "%.1f mm", "tip": "Size of the next lesion you mark."})
 
 
-func _build_excise(page: VBoxContainer) -> void:
-	_row(page, {"prop": "ellipse_ratio", "label": "Length : width", "min": 1.0, "max": 6.0, "step": 0.1,
-		"fmt": "%.1f : 1", "tip": "Shape of the fusiform excision. 3 : 1 is classic; shorter ellipses leave dog-ears."})
-	_row(page, {"prop": "tip_angle_deg", "label": "Tip angle", "min": 10.0, "max": 120.0, "step": 1.0,
-		"fmt": "%.0f°", "tip": "Angle at each end of the ellipse. About 30° is classic."})
-	page.add_child(Style.label("Tip: draw it along the RSTL (the compass at the top right).", "Caption", true))
-	var l := Style.label("", "Caption", true)
-	page.add_child(l)
-	_lesion_labels.append(l)
+func _build_excise(page: Container) -> void:
+	_chip(page, {"prop": "ellipse_ratio", "short": "Length : width", "label": "Length : width", "min": 1.0,
+		"max": 6.0, "step": 0.1, "fmt": "%.1f : 1",
+		"tip": "Shape of the fusiform excision. 3 : 1 is classic; shorter ellipses leave dog-ears. (Tip angle: Tissue → Instruments and technique.)"})
 
 
-func _build_flap(page: VBoxContainer) -> void:
-	# The picker: every flap, grouped by how the skin moves.
+func _build_flap(page: Container) -> void:
+	# The picker: every flap, grouped by how the skin moves; its card beside it.
+	var g := _group(page, "")
 	_flap_picker = OptionButton.new()
 	_flap_picker.focus_mode = Control.FOCUS_NONE
-	_flap_picker.custom_minimum_size.y = Style.TOUCH
+	_flap_picker.custom_minimum_size = Vector2(250, 36)
 	_flap_picker.fit_to_longest_item = false
+	_flap_picker.clip_text = true
 	for fam in FlapCatalog.FAMILIES.size():
 		_flap_picker.add_separator(FlapCatalog.FAMILIES[fam].to_upper())
 		for f in FlapCatalog.FLAPS:
 			if f.family == fam:
 				_flap_picker.add_item(f.name, f.type)
 	_flap_picker.item_selected.connect(func(index: int): _pick_flap(_flap_picker.get_item_id(index)))
-	page.add_child(_flap_picker)
-	_flap_short = Style.label("", "Caption", true)
-	page.add_child(_flap_short)
-	# The teaching card, folded away until asked for.
-	var learn := _fold_button(page, "About this flap", "info")
-	_flap_card = PanelContainer.new()
-	_flap_card.theme_type_variation = "Inset"
-	_flap_card.visible = false
-	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 4)
-	_flap_card.add_child(v)
-	var titles := {"moves": "HOW IT MOVES", "uses": "USED FOR", "design": "HOW TO DRAW IT", "watch": "WATCH FOR"}
-	for key in titles:
-		v.add_child(Style.label(titles[key], "SectionTitle"))
-		var body := Style.label("", "Caption", true)
-		v.add_child(body)
-		_flap_text[key] = body
-	page.add_child(_flap_card)
-	learn.toggled.connect(func(on: bool): _flap_card.visible = on)
+	g.add_child(_flap_picker)
+	_flap_info_button = Style.icon_button("info", "", "About this flap: how it moves, where it is used, how to draw it")
+	_flap_info_button.custom_minimum_size = Vector2(36, 36)
+	_flap_info_button.toggle_mode = true
+	_flap_info_button.toggled.connect(show_flap_info)
+	g.add_child(_flap_info_button)
 
-	_flap_rows["flap_margin"] = _row(page, {"prop": "flap_margin", "label": "Excision margin", "min": 0.0,
-		"max": 10.0, "step": 0.5, "fmt": "%.1f mm",
+	_flap_parts["flap_margin"] = _chip(page, {"prop": "flap_margin", "short": "Margin", "label": "Excision margin",
+		"min": 0.0, "max": 10.0, "step": 0.5, "fmt": "%.1f mm",
 		"tip": "Normal skin removed all round the lesion: the defect is the lesion plus this margin."})
-	_flap_rows["flap_length_ratio"] = _row(page, {"prop": "flap_length_ratio", "label": "Length : width",
-		"min": 0.5, "max": 6.0, "step": 0.1, "fmt": "%.1f : 1",
+	_flap_parts["flap_length_ratio"] = _chip(page, {"prop": "flap_length_ratio", "short": "Length : width",
+		"label": "Length : width", "min": 0.5, "max": 6.0, "step": 0.1, "fmt": "%.1f : 1",
 		"tip": "Advancement: a longer flap advances with less tension, but a long narrow flap risks the blood supply of its tip. V-Y: length of the V over the defect's width."})
-	_flap_rows["flap_arc_deg"] = _row(page, {"prop": "flap_arc_deg", "label": "Arc", "min": 30.0, "max": 240.0,
-		"step": 1.0, "fmt": "%.0f°", "tip": "Angle the arc sweeps around its centre. Longer arcs spread the tension."})
-	_flap_rows["flap_rhombus_deg"] = _row(page, {"prop": "flap_rhombus_deg", "label": "Rhombus angle",
-		"min": 50.0, "max": 90.0, "step": 1.0, "fmt": "%.0f°",
+	_flap_parts["flap_arc_deg"] = _chip(page, {"prop": "flap_arc_deg", "short": "Arc", "label": "Arc",
+		"min": 30.0, "max": 240.0, "step": 1.0, "fmt": "%.0f°",
+		"tip": "Angle the arc sweeps around its centre. Longer arcs spread the tension."})
+	_flap_parts["flap_rhombus_deg"] = _chip(page, {"prop": "flap_rhombus_deg", "short": "Rhombus",
+		"label": "Rhombus angle", "min": 50.0, "max": 90.0, "step": 1.0, "fmt": "%.0f°",
 		"tip": "The defect's acute angle. 60° is Limberg's rhombus; the Dufourmentel design works for any."})
-	_flap_rows["flap_z_angle_deg"] = _row(page, {"prop": "flap_z_angle_deg", "label": "Limb angle",
-		"min": 30.0, "max": 90.0, "step": 5.0, "fmt": "%.0f°",
+	_flap_parts["flap_z_angle_deg"] = _chip(page, {"prop": "flap_z_angle_deg", "short": "Limbs",
+		"label": "Limb angle", "min": 30.0, "max": 90.0, "step": 5.0, "fmt": "%.0f°",
 		"tip": "Angle between the lateral limbs and the central one. 60° is classic (about 75% longer)."})
-	_flap_rows["flap_burow"] = _row(page, {"prop": "flap_burow", "label": "Burow's triangles", "type": "bool",
-		"tip": "Excise a small triangle beside the end of each incision, so the longer outer lip has no dog-ear."})
-	_flap_rows["flap_mirror"] = _row(page, {"prop": "flap_mirror", "label": "Mirror (other side)", "type": "bool",
-		"tip": "Build the flap on the other side of the drag direction."})
-	_row(page, {"prop": "flap_undermine_margin", "label": "Undermine beyond",
-		"min": 0.0, "max": 30.0, "step": 0.5, "fmt": "%.1f mm",
-		"tip": "The flaps and the defect are undermined, plus this much skin around them (island flaps keep their pedicle)."})
-	var plan := HBoxContainer.new()
-	var pl := Style.label("Plan with the marker")
-	pl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	plan.add_child(pl)
-	var plan_switch := CheckButton.new()
-	plan_switch.focus_mode = Control.FOCUS_NONE
-	plan_switch.toggled.connect(func(on: bool): flap_plan_only = on)
-	plan.add_child(plan_switch)
-	page.add_child(plan)
-	page.add_child(Style.label("On: the design is drawn on the skin instead of cut. Then cut along it yourself (Cut tool) and remove the defect (Excise tool, tap inside).",
-		"Caption", true))
-	var tie := _button(page, "Tie key sutures", "suture", func(): tie_key_sutures_requested.emit(), "PrimaryButton")
-	tie.tooltip_text = "Lays the last flap's key sutures as loose first throws (thread from the Suture tool): tighten and tie each one with the Suture tool to pull the flap into place."
-	_flap_label = Style.label("", "Caption", true)
-	page.add_child(_flap_label)
-
-	# Flaps this simulator does not design.
-	var more := _fold_button(page, "Other local flaps", "chevron_down")
-	var others := VBoxContainer.new()
-	others.visible = false
-	others.add_theme_constant_override("separation", 6)
-	others.add_child(Style.label("Not simulated: interpolation flaps pass their pedicle over intact skin (a third dimension); the others are variants of the designs above.",
-		"Caption", true))
-	for o in FlapCatalog.OTHERS:
-		var n := Style.label(o[0])
-		n.add_theme_font_override("font", Style.FONT_SEMIBOLD)
-		others.add_child(n)
-		others.add_child(Style.label(o[1], "Caption", true))
-	page.add_child(others)
-	more.toggled.connect(func(on: bool): others.visible = on)
+	_flap_parts["flap_burow"] = _prop_switch(page, "flap_burow", "Burow's",
+		"Burow's triangles: excise a small triangle beside the end of each incision, so the longer outer lip has no dog-ear.")
+	_flap_parts["flap_mirror"] = _prop_switch(page, "flap_mirror", "Mirror",
+		"Build the flap on the other side of the drag direction.")
+	_switch(page, "Plan with marker",
+		"On: the design is drawn on the skin instead of cut. Then cut along it yourself (Cut tool) and remove the defect (Excise tool, tap inside).",
+		false, func(on: bool): flap_plan_only = on)
+	_tie_button = Button.new()
+	_tie_button.text = "Tie key sutures"
+	_tie_button.icon = Style.icon("suture")
+	_tie_button.expand_icon = true
+	_tie_button.add_theme_constant_override("icon_max_width", 18)
+	_tie_button.theme_type_variation = "PrimaryButton"
+	_tie_button.focus_mode = Control.FOCUS_NONE
+	_tie_button.custom_minimum_size.y = 36
+	_tie_button.tooltip_text = "Lays the last flap's key sutures as loose first throws (thread from the Suture tool): tighten and tie each one with the Suture tool to pull the flap into place."
+	_tie_button.pressed.connect(func(): tie_key_sutures_requested.emit())
+	_tie_button.visible = false
+	page.add_child(_tie_button)
 	show_flap_type(sheet.flap_type)
-
-
-## A flat toggle button that folds a section open and closed.
-func _fold_button(page: VBoxContainer, text: String, icon_name: String) -> Button:
-	var b := Button.new()
-	b.text = text
-	b.theme_type_variation = "FlatButton"
-	b.toggle_mode = true
-	b.focus_mode = Control.FOCUS_NONE
-	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	b.icon = Style.icon(icon_name)
-	b.expand_icon = true
-	b.add_theme_constant_override("icon_max_width", 16)
-	b.custom_minimum_size.y = 36
-	page.add_child(b)
-	return b
 
 
 ## The picker chose a flap: set it, and start its length : width where that
@@ -485,122 +357,66 @@ func show_flap_type(type: int) -> void:
 	for i in _flap_picker.item_count:
 		if not _flap_picker.is_item_separator(i) and _flap_picker.get_item_id(i) == type:
 			_flap_picker.select(i)
-	_flap_short.text = f.short
-	for key in _flap_text:
-		_flap_text[key].text = f[key]
+	_flap_picker.tooltip_text = f.short
+	flap_info.show_flap(type)
 	for prop in ["flap_length_ratio", "flap_arc_deg", "flap_rhombus_deg", "flap_z_angle_deg", "flap_burow",
 			"flap_mirror"]:
-		_flap_rows[prop].visible = prop in f.shape
-	_flap_rows["flap_margin"].visible = type != 10  # the Z-plasty removes no skin
+		_flap_parts[prop].visible = prop in f.shape
+	_flap_parts["flap_margin"].visible = type != 10  # the Z-plasty removes no skin
+
+
+func show_flap_info(on: bool) -> void:
+	flap_info.visible = on
+	_flap_info_button.set_pressed_no_signal(on)
+	if on:
+		flap_info.move_to_front()
+
+
+## How many flaps are raised: "Tie key sutures" shows once there is one.
+func show_flap_count(n: int) -> void:
+	_tie_button.visible = n > 0
 
 
 ## Colour, line style and snap: the same settings on every drawing tool's
 ## page (each page has its own buttons; show_plan_settings keeps them in step).
-func _build_draw(page: VBoxContainer) -> void:
-	_section(page, "Marker")
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	var pens := _segment_row(PEN_NAMES, func(i: int):
-		pen_color_changed.emit(i)
-		show_plan_settings(i, _style_shown, _snap_shown))
-	for i in pens.size():
-		pens[i].icon = Style.icon("mark")
-		pens[i].expand_icon = true
-		pens[i].add_theme_constant_override("icon_max_width", 14)
-		pens[i].add_theme_color_override("icon_normal_color", PEN_COLORS[i].lightened(0.3))
-		pens[i].add_theme_color_override("icon_pressed_color", PEN_COLORS[i].lightened(0.3))
-		row.add_child(pens[i])
-	pens[0].set_pressed_no_signal(true)
-	_pen_buttons.append_array(pens)
-	page.add_child(row)
-	var srow := HBoxContainer.new()
-	srow.add_theme_constant_override("separation", 4)
-	var styles := _segment_row(LINE_STYLES, func(i: int):
+func _build_draw(page: Container) -> void:
+	_color_row(_group(page, ""))
+	var styles := _segment_row(_group(page, ""), LINE_STYLES, func(i: int):
 		line_style_changed.emit(i)
 		show_plan_settings(_color_shown, i, _snap_shown))
-	for b in styles:
-		srow.add_child(b)
 	styles[0].set_pressed_no_signal(true)
 	_style_buttons.append_array(styles)
-	page.add_child(srow)
-	var snap := HBoxContainer.new()
-	var sl := Style.label("Snap to 15°")
-	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	sl.tooltip_text = "Lines, rulers and angles click to 15° steps when close to one (30°, 45°, 60°, 90°...)."
-	snap.add_child(sl)
-	var sw := CheckButton.new()
-	sw.focus_mode = Control.FOCUS_NONE
-	sw.button_pressed = true
-	sw.toggled.connect(func(on: bool):
-		snap_changed.emit(on)
-		show_plan_settings(_color_shown, _style_shown, on))
-	snap.add_child(sw)
+	var sw := _switch(page, "Snap 15°",
+		"Lines, rulers and angles click to 15° steps when close to one (30°, 45°, 60°, 90°...).", true,
+		func(on: bool):
+			snap_changed.emit(on)
+			show_plan_settings(_color_shown, _style_shown, on))
 	_snap_switches.append(sw)
-	page.add_child(snap)
-	page.add_child(Style.label("Markings are for planning only: they don't change the skin. Erase them with the Erase tool, or undo.",
-		"Caption", true))
-	_button(page, "Clear markings", "trash", func(): clear_requested.emit("markings"))
 
 
 ## The Pen tool: line weight from a pen's pressure.
-func _build_pressure(page: VBoxContainer) -> void:
-	var row := HBoxContainer.new()
-	var l := Style.label("Pressure sets the weight")
-	l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	l.tooltip_text = "With a pen that reports pressure, pressing harder draws a bolder line. A mouse or a finger draws the usual weight."
-	row.add_child(l)
-	_pressure_switch = CheckButton.new()
-	_pressure_switch.focus_mode = Control.FOCUS_NONE
-	_pressure_switch.button_pressed = true
-	_pressure_switch.toggled.connect(func(on: bool): pressure_width_changed.emit(on))
-	row.add_child(_pressure_switch)
-	# Under the snap switch, before the note and the Clear button.
-	page.add_child(row)
-	page.move_child(row, page.get_child_count() - 3)
+func _build_pressure(page: Container) -> void:
+	_pressure_switch = _switch(page, "Pressure",
+		"Pressure sets the weight: with a pen that reports pressure, pressing harder draws a bolder line. A mouse or a finger draws the usual weight.",
+		true, func(on: bool): pressure_width_changed.emit(on))
 
 
 func show_pressure_width(on: bool) -> void:
 	_pressure_switch.set_pressed_no_signal(on)
 
 
-func _build_margin(page: VBoxContainer) -> void:
-	_section(page, "Margin")
-	var mrow := HBoxContainer.new()
-	mrow.add_theme_constant_override("separation", 4)
-	_margin_buttons = _segment_row(MARGINS.map(func(m): return "%d" % m), func(i: int): margin_changed.emit(MARGINS[i]))
+func _build_margin(page: Container) -> void:
+	var g := _group(page, "")
+	_margin_buttons = _segment_row(g, MARGINS.map(func(m): return "%d" % m), func(i: int): margin_changed.emit(MARGINS[i]))
 	for b in _margin_buttons:
-		mrow.add_child(b)
+		b.tooltip_text = "mm of normal skin round the lesion. Drag outward from a lesion for any other margin (0.5 mm steps)."
+	var mm := Style.label("mm", "Caption")
+	mm.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	g.add_child(mm)
 	_margin_buttons[1].set_pressed_no_signal(true)  # 4 mm
-	page.add_child(mrow)
-	page.add_child(Style.label("mm of normal skin round the lesion. Drag outward from a lesion for any other margin (0.5 mm steps).",
-		"Caption", true))
-	_section(page, "Marker")
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 4)
-	var pens := _segment_row(PEN_NAMES, func(i: int):
-		pen_color_changed.emit(i)
-		show_plan_settings(i, _style_shown, _snap_shown))
-	for i in pens.size():
-		pens[i].icon = Style.icon("mark")
-		pens[i].expand_icon = true
-		pens[i].add_theme_constant_override("icon_max_width", 14)
-		pens[i].add_theme_color_override("icon_normal_color", PEN_COLORS[i].lightened(0.3))
-		pens[i].add_theme_color_override("icon_pressed_color", PEN_COLORS[i].lightened(0.3))
-		row.add_child(pens[i])
-	pens[0].set_pressed_no_signal(true)
-	_pen_buttons.append_array(pens)
-	page.add_child(row)
-	var srow := HBoxContainer.new()
-	srow.add_theme_constant_override("separation", 4)
-	var styles := _segment_row(LINE_STYLES, func(i: int): margin_style_changed.emit(i))
-	for b in styles:
-		srow.add_child(b)
+	_color_row(_group(page, ""))
+	var styles := _segment_row(_group(page, ""), LINE_STYLES, func(i: int): margin_style_changed.emit(i))
 	styles[2].set_pressed_no_signal(true)  # margins: dotted unless chosen otherwise
-	page.add_child(srow)
-
-
-func _build_erase(page: VBoxContainer) -> void:
-	_button(page, "Clear markings", "trash", func(): clear_requested.emit("markings"))
 
 
 ## The Margin tool's current margin (a scenario sets it): its quick button
@@ -624,18 +440,45 @@ func show_plan_settings(color: int, style: int, snap: bool) -> void:
 		sw.set_pressed_no_signal(snap)
 
 
+# --- chips' sliders ---------------------------------------------------------
+
+func _toggle_popover(chip: ValueChip) -> void:
+	var open := chip != _open_chip
+	close_popovers()
+	if open:
+		_open_chip = chip
+		chip.set_open(true)
+
+
+## The chip whose slider is open, or null.
+func open_chip() -> ValueChip:
+	return _open_chip
+
+
+func close_popovers() -> void:
+	if _open_chip != null:
+		_open_chip.set_open(false)
+	_open_chip = null
+
+
 # --- updates from main.gd -------------------------------------------------
 
 func show_tool(tool: int) -> void:
+	_tool = tool
 	for i in _pages.size():
 		_pages[i].visible = i == tool
-	_scroll.scroll_vertical = 0
+	close_popovers()
+	if tool != FLAP:
+		show_flap_info(false)
+	reset_size()
 
 
 ## Pull every setting from the sheet (after a preset or keyboard change).
 func refresh() -> void:
-	for r in _rows:
-		r.refresh()
+	for c in _chips:
+		c.refresh()
+	for t in _prop_toggles:
+		t[0].set_pressed_no_signal(sheet.get(t[1]))
 	if _flap_picker != null:
 		show_flap_type(sheet.flap_type)
 
@@ -649,91 +492,3 @@ func show_thread(usp_size: int) -> void:
 func show_label_mode(mode: int) -> void:
 	for k in _label_buttons.size():
 		_label_buttons[k].set_pressed_no_signal(k == mode)
-
-
-func show_selected_suture(info: Dictionary) -> void:
-	for b in _suture_actions:
-		b.disabled = info.is_empty()
-	if info.is_empty():
-		_suture_title.text = "No suture selected"
-		_suture_steps.text = ""
-		_suture_detail.text = "Place a stitch, or tap one to select it (to finish its knot, or cut it)."
-		_load_bar.visible = false
-		return
-	# Where the stitch is in its life: placed, tightened, tied.
-	var tight: bool = info.locked or info.force > 0.0
-	var steps := ["Place ✓", "Tighten" + (" ✓" if tight else ""), "Knot tied" + (" ✓" if info.locked else "")]
-	_suture_steps.text = "  ·  ".join(steps)
-	_load_bar.visible = true
-	var load: float = info.load if info.strength_n > 0.0 else 0.0
-	_load_bar.value = clampf(load, 0.0, 1.0)
-	var c := Style.OK if load < 0.5 else (Style.WARN if load < 0.9 else Style.DANGER)
-	_load_bar.add_theme_stylebox_override("fill", Style.box(c, 4, Color(0, 0, 0, 0), 0, 0))
-	if info.slack:
-		_suture_title.text = "Suture #%d · %d-0 · loose" % [info.id, info.thread]
-	else:
-		_suture_title.text = "Suture #%d · %d-0 · %.0f%% of breaking" % [info.id, info.thread, load * 100.0]
-	var gap := ""
-	if info.lip_gap_mm >= 0.0:
-		gap = " Edges together." if info.lip_gap_mm < 0.2 else " Edges %.1f mm apart." % info.lip_gap_mm
-	_suture_detail.text = "Thread tension %.2f N (closing force %.2f N).%s Loop stress %+.0f kPa%s." % [
-		info.tension_n, info.force, gap, info.loop_stress_kpa,
-		" (squeezed)" if info.loop_stress_kpa < -20.0 else ""]
-
-
-## How many skin hooks hold the skin now.
-func show_hooks(n: int) -> void:
-	if n == _hooks_shown:
-		return
-	_hooks_shown = n
-	_hooks_label.text = "No hooks." if n == 0 else ("1 hook holding the skin." if n == 1 else "%d hooks holding the skin." % n)
-
-
-func show_contact(info: Dictionary) -> void:
-	if not sheet.lip_contact:
-		_contact_label.text = "Lip contact is off (Tissue → Advanced): wound lips can overlap."
-	elif info.pairs == 0:
-		_contact_label.text = ""
-	else:
-		_contact_label.text = "Lips pressed together (blue): up to %.0f kPa, %.2f N in total." % [
-			info.max_pressure_kpa, info.force_n]
-
-
-func show_lesions(info: Array) -> void:
-	var lines: Array[String] = []
-	var i := 0
-	for l in info:
-		i += 1
-		if not l.excised:
-			lines.append("Lesion %d: in place." % i)
-		elif l.complete:
-			lines.append("Lesion %d: excised, margin %.1f mm." % [i, l.margin_mm])
-		else:
-			lines.append("Lesion %d: INCOMPLETE excision." % i)
-	for label in _lesion_labels:
-		label.text = "\n".join(lines)
-		label.visible = not lines.is_empty()
-
-
-func show_flaps(info: Array) -> void:
-	var lines: Array[String] = []
-	var i := 0
-	for f in info:
-		i += 1
-		var c: Dictionary = FlapCatalog.by_type(f.type)
-		var kind: String = c.name.get_slice(" (", 0)
-		var shape := ""
-		match int(f.type):
-			0, 3:
-				shape = ", %.1f : 1" % f.ratio
-			1, 7:
-				shape = ", arc %.1f × width" % f.ratio
-			10:
-				shape = ", +%.0f%% length" % (f.lengthening * 100.0)
-		var size := "" if f.type == 10 else ", %.0f mm defect" % f.diameter_mm
-		# Base stress: a rough sign of how hard the closure pulls on the
-		# pedicle; not a model of its blood supply. Island flaps have no base.
-		var base := "" if f.type in [5, 6] else " Base stress %+.0f kPa." % f.base_stress_kpa
-		lines.append("Flap %d: %s%s%s.%s" % [i, kind, size, shape, base])
-	_flap_label.text = "\n".join(lines)
-	_flap_label.visible = not lines.is_empty()
