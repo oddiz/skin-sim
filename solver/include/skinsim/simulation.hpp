@@ -281,6 +281,11 @@ public:
     const ContactParams& contact_params() const { return contact_params_; }
     ContactInfo contact_info() const;
 
+    // Does skin lie on top of other skin, beyond the hair's breadth of overlap
+    // that pressed lips have? step() frees such tangles by itself (see "Freeing
+    // tangled lips" in simulation.cpp).
+    bool tangled() const;
+
     // --- undermining ---
     // Per vertex, 0 = attached as normal, 1 = fully undermined (tether reduced
     // to TissueParams::undermined_tether of its value). Sheet computes it
@@ -337,9 +342,9 @@ public:
     Eigen::VectorXd gradient(const Eigen::VectorXd& x) const;
     // project_psd=false gives the exact Hessian (for finite-difference checks);
     // true clips each element to positive semi-definite (Newton's fallback).
-    // include_grabs=false leaves out the grab springs, whose dense patch blocks
+    // include_springs=false leaves out the grabs and sutures, whose dense patch blocks
     // step() handles separately (see the Woodbury identity in simulation.cpp).
-    SparseMatrix hessian(const Eigen::VectorXd& x, bool project_psd, bool include_grabs = true) const;
+    SparseMatrix hessian(const Eigen::VectorXd& x, bool project_psd, bool include_springs = true) const;
     // What step() factorises: hessian(x, project_psd, false) with the pinned
     // dofs' rows and columns removed and 1 on their diagonal (so their Newton
     // step is exactly 0). Built much faster than via hessian(): the elements
@@ -347,6 +352,11 @@ public:
     // instead of sorting ~36 (row, col, value) entries per element every
     // Newton iteration. Tests check that the two agree.
     SparseMatrix constrained_hessian(const Eigen::VectorXd& x, bool project_psd) const;
+
+    // Counts everything that sets a new equilibrium to find (a moved grab, a
+    // changed parameter, a suture...). Unchanged = the same problem as before.
+    std::uint64_t input_revision() const { return revision_; }
+    bool at_rest() const { return converged_; }
 
     // Smallest/largest current-to-rest area ratio J over all triangles.
     // 1 = undeformed, < 1 compressed, > 1 stretched, <= 0 would be inverted.
@@ -369,14 +379,27 @@ private:
         // The grabbed patch: p(x) = sum_i weight_i * x_node_i, weights sum to 1.
         std::vector<int> nodes;
         std::vector<double> weights;
-        Eigen::Vector2d offset;  // patch centre minus finger position at grab time
-        Eigen::Vector2d target;  // finger position + offset
+        Eigen::Vector2d offset = Eigen::Vector2d::Zero();  // patch centre minus finger position at grab time
+        Eigen::Vector2d target = Eigen::Vector2d::Zero();  // finger position + offset
         double radius = 0.0;
+        // Which tissue is held, independent of the mesh: rest point X, a point
+        // a hair inside its own triangle (which lip, see SutureRecord), and
+        // the local deformation when it was grabbed. The patch is the tissue
+        // with |F0 (Y - X)| < radius: the jaws closed on what lay under them
+        // then, and hold the same tissue however far it is stretched after.
+        Eigen::Vector2d rest = Eigen::Vector2d::Zero(), inside = Eigen::Vector2d::Zero();
+        Eigen::Matrix2d F0 = Eigen::Matrix2d::Identity();
     };
 
-    // Find the triangle under `point` and collect the patch of radius r
-    // around it. False if the point is not on the skin.
-    bool build_patch(const Eigen::Vector2d& point, double radius, Grab& g) const;
+    // Fill in the patch's nodes and weights on this mesh from its definition
+    // (rest, inside, F0, radius). False if that tissue is not on the mesh.
+    bool build_patch(Grab& g) const;
+    // Triangles connected to `start` that come within `radius` of segment
+    // a-b, after mapping rest positions Y to A (Y - origin). Connected through
+    // such triangles only, so the other side of an incision is left out
+    // unless the incision ends within the radius.
+    std::vector<char> triangles_near(int start, const Eigen::Matrix2d& A, const Eigen::Vector2d& origin,
+                                     const Eigen::Vector2d& a, const Eigen::Vector2d& b, double radius) const;
     Eigen::Matrix2d deformation_gradient(const Element& e, const Eigen::VectorXd& x) const;
     Eigen::Vector2d grab_point(const Grab& g, const Eigen::VectorXd& x) const;
     // The finger "spring" as a function of the gap r = p - target:
@@ -430,7 +453,7 @@ private:
     Eigen::Matrix<double, 6, 6> element_hessian(const Element& e, const Eigen::VectorXd& x, bool project_psd) const;
     // Everything in the Hessian that is not an element or a tether: grabs
     // (optional), sutures and lip contact, appended as (row, col, value).
-    void coupling_triplets(const Eigen::VectorXd& x, bool project_psd, bool include_grabs,
+    void coupling_triplets(const Eigen::VectorXd& x, bool project_psd, bool include_springs,
                            std::vector<Eigen::Triplet<double>>& trip) const;
 
     // Solver workspace that step() keeps between iterations and frames: the
@@ -478,6 +501,23 @@ private:
         int vertex;   // ...or to this lip vertex (then segment = -1)
         double gap;   // minus the depth of the overlap, mm (< 0)
     };
+    // How the lips are being handled (see "Freeing tangled lips"):
+    enum class Lips {
+        Contact,  // they press on each other (the normal state)
+        Lifted,   // a flap on its way to a new suture, held clear of the skin
+        Freeing,  // overlapping skin is being pushed apart
+    };
+    Lips lips_ = Lips::Contact;
+    int free_attempts_ = 0;       // since the last change
+    int free_iterations_ = 0;     // in this attempt
+    double free_pressure_ = 0.0;  // MPa
+    double free_overlap_ = 0.0;   // overlapped lip length at the last iteration, mm
+    void set_lips(Lips mode);
+    // The skin will travel to a far-off suture: lift it over what lies between.
+    void lift_if_far(const Suture& s);
+    // Adds the force that pushes overlapping skin apart to the gradient g;
+    // returns the length of lip lying on other skin, mm.
+    double overlap_gradient(const Eigen::VectorXd& x, double pressure, Eigen::VectorXd& g) const;
     // The single place that decides which lip nodes touch which segments, so
     // energy, gradient and Hessian always agree.
     const std::vector<ContactPair>& contact_pairs(const Eigen::VectorXd& x) const;  // cached
@@ -532,16 +572,22 @@ private:
     mutable bool pairs_valid_ = false;
     mutable Eigen::VectorXd pairs_x_;
     mutable std::vector<ContactPair> pairs_;
-    double mean_edge_ = 1.0;     // mm, sets the step clamp and force scale
+    double mean_edge_ = 1.0;     // mm, sets the force scale
+    double max_edge_ = 1.0;      // mm, the longest edge at rest: sets the step clamp
+    std::vector<Edge> edges_;    // every edge once
+    std::vector<std::array<int, 3>> triangle_neighbours_;  // across each edge (k, k+1), -1 = none
+    std::uint64_t revision_ = 0;
 
     bool converged_ = false;
     StepInfo last_info_;
     // Something changed (a parameter, a grab, a suture...): there is a new
     // equilibrium to find, and the watch on the solver's progress restarts.
     void wake() {
+        ++revision_;
         converged_ = false;
         stall_best_ = std::numeric_limits<double>::infinity();
         stall_count_ = 0;
+        free_attempts_ = 0;
     }
     // Progress watch: the smallest residual seen since the last change, and
     // the iterations since it last fell by a tenth. A solve that stops making

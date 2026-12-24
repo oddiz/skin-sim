@@ -37,8 +37,8 @@
     }
   },
   "reference": {
-    "tension_kpa": 0.98,
-    "max_excess": 0.28
+    "tension_kpa": 0.87,
+    "max_excess": 0.21
   },
   "tips": {
     "lesion": "Square the defect around the margin circle, not the lesion.",

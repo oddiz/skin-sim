@@ -11,6 +11,12 @@
 //      not jump when cut, and re-attach held grabs and tied sutures,
 //   5. let the solver relax: the lips are now free and separate.
 //
+// The mesh also adapts to the skin's deformation (adapt()): it is refined
+// where the skin is stretched or the strain changes quickly, and coarsened
+// again when it relaxes. The skin has no memory (its equilibrium depends only
+// on the present loads), so changing the mesh under it loses nothing: the
+// solver finds the same equilibrium, more accurately.
+//
 // Sheet also keeps the undermined areas, painted with a brush. Like the
 // incisions they are stored in rest coordinates (a list of brush stamps), so
 // they belong to the tissue and survive re-meshing exactly.
@@ -31,6 +37,18 @@
 #include "skinsim/simulation.hpp"
 
 namespace skinsim {
+
+// How the mesh adapts to the skin's deformation (see Sheet::adapt).
+struct AdaptParams {
+    bool enabled = true;
+    // Error allowed in a triangle's strain, as estimated (0.1 = 10% strain,
+    // which leaves displacements and stresses at fixed points within about 1-7%
+    // of a mesh several times finer).
+    double strain_error = 0.1;
+    // Refinement is relaxed evenly to keep about this many vertices. The
+    // incisions' own resolution is always kept.
+    double max_vertices = 8000;
+};
 
 class Sheet {
 public:
@@ -62,6 +80,18 @@ public:
 
     bool undo_cut();   // remove the most recent stroke; false if none
     void clear_cuts(); // remove all incisions ("heal" the skin)
+
+    // --- adaptive mesh ---
+    // Re-mesh if the present deformation asks for a clearly finer (or, at
+    // rest, clearly coarser) mesh. Call after every Simulation::step(); it does
+    // nothing most of the time. Returns true if the mesh changed: the
+    // simulation is a new object then, and needs a few more steps.
+    bool adapt();
+    void set_adapt_params(const AdaptParams& params);
+    const AdaptParams& adapt_params() const { return adapt_; }
+    // step() and adapt() until the skin is at rest on a mesh that suits it, or
+    // max_steps is reached. Returns whether it came to rest.
+    bool settle(int max_steps = 500);
 
     // --- excision ---
     // Remove the piece of skin under `point` (current, deformed positions),
@@ -146,13 +176,23 @@ private:
     };
     static double stamp_weight(const Stamp& s, const Eigen::Vector2d& rest_point);
     void apply_undermining();  // recompute the per-node values for the current mesh
-    void remesh(CutGraph cuts);  // with the current excisions
+    void remesh(CutGraph cuts);  // with the current excisions and sizing
+    // The simulation on a new mesh, with everything carried over. Null if
+    // `exact` and the deformation could not be carried over as it is.
+    std::unique_ptr<Simulation> moved_to(TriMesh mesh, bool exact) const;
     std::vector<Polyline> current_to_rest(const Polyline& path) const;
 
     SheetGeometry geometry_;
     CutGraph cuts_;
     std::vector<CutGraph> history_;  // the cut graph before each stroke, for undo
     std::unique_ptr<Simulation> sim_;
+    AdaptParams adapt_;
+    SizeField sizing_;       // refinement for the deformation, in use (empty: none yet)
+    SizeField mesh_sizing_;  // the whole size field the current mesh follows
+    std::uint64_t adapt_revision_ = 0;  // input_revision() last seen by adapt()
+    int adapt_passes_ = 0;   // re-meshes since the problem last changed
+    int adapt_wait_ = 0;     // steps to go before looking again
+    bool adapt_done_ = false;
     std::vector<std::vector<Stamp>> undermine_strokes_;
     std::vector<Eigen::Vector2d> excised_;  // a rest point inside each removed piece
     std::vector<Lesion> lesions_;

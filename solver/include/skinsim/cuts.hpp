@@ -71,6 +71,10 @@ Polyline simplify(const Polyline& path, double tolerance);
 double point_segment_distance(const Eigen::Vector2d& p, const Eigen::Vector2d& a, const Eigen::Vector2d& b,
                               double* t = nullptr);
 
+// Smallest distance between segments a-b and c-d (0 if they cross).
+double segment_segment_distance(const Eigen::Vector2d& a, const Eigen::Vector2d& b, const Eigen::Vector2d& c,
+                                const Eigen::Vector2d& d);
+
 // Check the PSLG rules (for tests and as a safety net before meshing): finite
 // points inside `bounds`, valid distinct indices, no duplicate segments, no two
 // segments crossing, no point lying on a segment it doesn't belong to, and no

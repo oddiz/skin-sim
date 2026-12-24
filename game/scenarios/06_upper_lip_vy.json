@@ -33,8 +33,8 @@
     }
   },
   "reference": {
-    "tension_kpa": 0.2,
-    "max_excess": 0.3
+    "tension_kpa": 0.21,
+    "max_excess": 0.14
   },
   "tips": {
     "lesion": "The island's leading edge is the defect's far side: the margin circle must lie inside the defect.",

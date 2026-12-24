@@ -1358,11 +1358,11 @@ func _show_cut_path() -> void:
 	overlay.cut_path = screen
 
 
-## Shortest piece of a live incision, mm: just over the cutter's point
-## spacing (half an element); shorter ones it would ignore as a tap. In
-## practice every frame cuts what the blade covered since the last one.
+## Shortest piece of a live incision, mm: over the cutter's point spacing (a
+## quarter of an element). In practice every frame cuts what the blade covered
+## since the last one.
 func _cut_step_mm() -> float:
-	return maxf(CUT_LIVE_MM, 0.6 * sheet.get_element_size())
+	return maxf(CUT_LIVE_MM, 0.4 * sheet.get_element_size())
 
 
 ## Cut the part of the stroke drawn since the last piece. The solver maps it
@@ -1382,7 +1382,7 @@ func _cut_live_piece(final: bool) -> void:
 	var length := 0.0
 	for i in range(1, world.size()):
 		length += world[i - 1].distance_to(world[i])
-	if length < (_cut_step_mm() if not final else 0.5 * _cut_step_mm()):
+	if length < (_cut_step_mm() if not final else 0.25 * _cut_step_mm()):
 		return
 	# Where the new tip lies in the tissue: read before the re-mesh moves things.
 	var tip := sheet.to_rest(world[world.size() - 1])
@@ -1390,6 +1390,11 @@ func _cut_live_piece(final: bool) -> void:
 	# the stroke's real end does click onto an incision it ends on.
 	if sheet.cut(world, final) > 0:
 		_cut_pieces += 1
+	elif not is_nan(tip.x) and not final:
+		# Too short once mapped to the tissue (stretched skin has less of it
+		# under the same distance on screen): keep it, and cut it together
+		# with what the blade covers next. Nothing drawn is lost.
+		return
 	_cut_tip_rest = tip  # NAN if the blade is off the skin: the next piece starts afresh
 	_cut_path = PackedVector3Array([world[world.size() - 1]])
 

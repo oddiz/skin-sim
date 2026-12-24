@@ -382,6 +382,7 @@ protected:
 
 private:
     void rebuild(bool p_keep_cuts);  // new mesh + new simulation
+    void mesh_changed();
     void topology_changed();         // after a cut: refresh caches, redraw, notify
     void push_params();              // hand params_/grab_params_ to the running simulation
     void update_render_mesh();       // copy current positions into the ArrayMesh
@@ -401,6 +402,7 @@ private:
     bool stress_map() const;
     skinsim::Field heat_field() const;
     void update_skin_material();
+    double area_percentile(const Eigen::VectorXd& p_values, double p_q) const;
     void update_auto_range(const Eigen::VectorXd& p_values);
     // The sheet's current simulation. Cutting replaces it, so never keep this
     // pointer across a cut: call sim() again.

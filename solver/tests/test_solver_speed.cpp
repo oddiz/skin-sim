@@ -83,7 +83,7 @@ TEST_CASE("fast Hessian assembly gives the same matrix as the reference assembly
     for (bool project : {false, true}) {
         CAPTURE(project);
         const Eigen::MatrixXd fast = Eigen::MatrixXd(sim.constrained_hessian(x, project));
-        Eigen::MatrixXd ref = Eigen::MatrixXd(sim.hessian(x, project, /*include_grabs=*/false));
+        Eigen::MatrixXd ref = Eigen::MatrixXd(sim.hessian(x, project, /*include_springs=*/false));
         for (int i = 0; i < ref.rows(); ++i)
             if (pinned[i]) {
                 ref.row(i).setZero();

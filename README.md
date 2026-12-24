@@ -275,8 +275,10 @@ pen pressure and tilt). Exported app: `skin-sim.exe --log-file input.log --
 --input-log`.
 
 Incisions are stored in rest (tissue) coordinates, so you can cut skin that is
-being pulled. They stay one element away from the pinned outer border, and a
-stroke starting within ~2 mm of an existing cut snaps onto it, so flap limbs join cleanly.
+being pulled. They stay one element away from the pinned outer border, and follow
+the drawn line to within 0.1 mm: the triangles are fitted to the cut, not the other
+way round. A stroke starting within ~1 mm of an existing cut snaps onto it, so flap
+limbs join cleanly.
 
 ### Stitching by hand
 
@@ -374,6 +376,14 @@ stiffness, hundredths of a mm). Both lips are checked against each other, each
 carrying half the pressure. Each solver step is also checked continuously, so a
 fast move cannot carry a lip right through a narrow strip of skin. Contact is
 frictionless.
+
+The sheet is flat, so a flap cannot be lifted over the wound's edge as a surgeon
+would; shoved past it, a flap's corner can lodge on the neighbouring
+skin as a doubled triangle that no suture pulls straight. Two things deal with that.
+When a knot is tied across a gap of more than 1 mm, the skin first travels with
+contact off, as if lifted, and is then laid down. And skin still found lying on other
+skin at rest is pushed apart by a uniform pressure over the overlap until it is free.
+The final state always has contact on.
 
 Limitation: squeezed tissue can only compress in-plane or wrinkle (see
 Wrinkling below); real skin would also bulge (evert). Over-tight knots (beyond
@@ -574,6 +584,14 @@ cloud machine): 28 -> 10 ms per frame in the solver alone, 33 -> 14 ms per
 frame in the app. What is left is mostly the sparse LDL^T factorisation
 (Eigen's SimplicialLDLT, single-threaded), ~1.7 ms per Newton iteration.
 
+The adaptive mesh (see [Adaptive mesh](#adaptive-mesh)) puts accuracy before speed:
+with a flap raised it has several times as many vertices as an even 2.5 mm mesh,
+and a Newton iteration takes several times longer. While a finger holds the skin the
+solver therefore gets 25 ms per frame and carries on in the next one; where the skin
+comes to rest does not depend on that. In the `--bench-drag` run above (4-core cloud
+machine, software graphics) the app takes ~134 ms per frame, against ~68 ms with an
+even mesh.
+
 A solve that stops making progress (the residual force not down by a tenth in
 60 iterations) is declared stalled and stops, instead of costing every frame
 until the next change.
@@ -601,10 +619,11 @@ can draw it on the skin with the marker. **Check closure** scores the result,
 green / amber / red for each of:
 
 - **Lesion removed**: excised completely, with at least the target margin.
-- **Wound closed**: the area still open between the lips.
+- **Wound closed**: the area still open between the lips (green up to 5% of the defect:
+  the lips gape a little between sutures).
 - **Tension**: the tension the closure adds to the skin, averaged over the
   patch, against the suggested approach carried out by the simulator itself.
-- **Dog-ears**: excess skin (99th percentile).
+- **Dog-ears**: excess skin (the value 99% of the area stays below).
 - **Sutures**: none snapped, none above 75% of its strength.
 
 3 stars when all are green, 2 with no red, 1 otherwise (0 while the lesion is
@@ -631,9 +650,8 @@ smallest; **Overall stress** the von Mises stress (View, or H to cycle).
   skin is neutral and the colours show what cutting, pulling and suturing
   changed.
 - **Automatic scale** (on by default): the colour scale is a round number
-  (1, 2, 5 x 10^n kPa) just above the stress over most of the skin (its 92nd
-  percentile), so a few extreme points (needle holes, flap corners) don't turn
-  everything red. It only changes when the stresses outgrow it or fall well
+  (1, 2, 5 x 10^n kPa) just above the stress over 92% of the skin's area, so
+  a few extreme points (needle holes, flap corners) don't turn everything red. It only changes when the stresses outgrow it or fall well
   below it. Turn it off for a fixed scale, to compare closures on one scale.
 - **Contour lines**: lines of equal stress every tenth of the scale (ticks on
   the legend), like the contours of a map: close together where the stress
@@ -717,10 +735,32 @@ closing tension is set by the skin's own prestress.
 
 All values are illustrative, not calibrated against measurements.
 
+## Adaptive mesh
+
+The skin is computed on triangles, each with one uniform strain. Where the strain
+changes quickly (round a grab, at a cut's ends, beside a suture) large triangles are
+too stiff and cut off the peaks. So the mesh follows the deformation
+(`solver/include/skinsim/sizing.hpp`, `Sheet::adapt`):
+
+- The sheet's element size (`SkinSheet.element_size`, 2.5 mm) is the coarsest one. Triangles go down to
+  an eighth of it, halving each time, and grow gradually away from the fine spots.
+- A triangle's error is estimated from how much its strain differs from the smoothed
+  strain of its neighbours (the Zienkiewicz-Zhu estimate). Where that exceeds 10%
+  strain the skin is re-meshed finer, also while it is being pulled; where the detail
+  is no longer needed it is made coarser once at rest. Along incisions the elements
+  are a quarter of the set size.
+- Re-meshing only changes the triangles. Skin here is elastic, without memory, so the
+  equilibrium depends on the rest shape alone; positions, sutures, hooks and a held
+  grab are carried over.
+- About 8000 vertices at most: beyond that the refinement is relaxed evenly.
+
+Check, default skin pulled with 5 N: the peak stress beside the grab is ~200 kPa on an
+even 2.5 mm mesh, ~295 kPa on the adaptive one and ~297 kPa on a very fine one.
+
 ## Tests
 
 `scons run_tests` runs the unit tests. An opt-in stress test throws ~1600
-adversarial strokes at the cutter and mesher (it takes ~40 s):
+adversarial strokes at the cutter and mesher (it takes several minutes):
 
 ```
 build\skinsim_tests.windows.template_debug.x86_64.exe --no-skip -tc="*adversarial*"

@@ -18,10 +18,17 @@ namespace skinsim {
 
 namespace {
 
+// Freeing tangled lips.
+constexpr double kTangleDepth = 0.1;  // mm: deeper than any pressed lip (5 MPa at the default stiffness)
+constexpr int kFreeAttempts = 2;      // per change of the problem
+constexpr int kFreeIterations = 80;   // per attempt
+constexpr double kLiftDistance = 1.0; // mm the edges still have to travel to a new suture
+
 constexpr double kInf = std::numeric_limits<double>::infinity();
 
 // Newton safeguards.
-constexpr double kMaxStepFraction = 0.5;  // max node move per iteration, in mean edge lengths
+constexpr double kMaxStepFraction = 0.5;  // max node move per iteration, in (longest) edge lengths
+constexpr double kMaxEdgeChange = 0.7;    // max change of an edge per iteration, relative to its length
 constexpr double kArmijo = 1e-4;          // required fraction of predicted energy decrease
 constexpr int kMaxLineSearchCuts = 30;    // 2^-30: the step is effectively zero by then
 constexpr int kStallIterations = 60;      // without the residual falling by a tenth: stalled
@@ -85,6 +92,17 @@ double patch_kernel(double distance, double radius) {
     return t * t;
 }
 
+// A material point's rest position X, and a point nudged a hair from X into
+// its own triangle (towards the centroid). On an incision both lips share X;
+// the nudged point lies on the correct lip.
+void rest_and_inside(const TriMesh& mesh, const Eigen::VectorXd& rest, const Eigen::Vector2d& X, int triangle,
+                     Eigen::Vector2d& inside) {
+    const Triangle& t = mesh.triangles[triangle];
+    const Eigen::Vector2d centroid =
+        (rest.segment<2>(2 * t[0]) + rest.segment<2>(2 * t[1]) + rest.segment<2>(2 * t[2])) / 3.0;
+    inside = X + 1e-3 * (centroid - X);
+}
+
 }  // namespace
 
 Simulation::Simulation(TriMesh mesh) : mesh_(std::move(mesh)) {
@@ -133,15 +151,28 @@ Simulation::Simulation(TriMesh mesh) : mesh_(std::move(mesh)) {
     for (int ei = 0; ei < static_cast<int>(elements_.size()); ++ei)
         for (int v : elements_[ei].v) vertex_elements_[v].push_back(ei);
 
-    const std::vector<Edge> edges = unique_edges(mesh_);
+    edges_ = unique_edges(mesh_);
     neighbours_.assign(n, {});
     double total = 0.0;
-    for (const Edge& e : edges) {
-        total += (mesh_.rest_positions.col(e[1]) - mesh_.rest_positions.col(e[0])).norm();
+    max_edge_ = 0.0;
+    for (const Edge& e : edges_) {
+        const double length = (mesh_.rest_positions.col(e[1]) - mesh_.rest_positions.col(e[0])).norm();
+        total += length;
+        max_edge_ = std::max(max_edge_, length);
         neighbours_[e[0]].push_back(e[1]);
         neighbours_[e[1]].push_back(e[0]);
     }
-    if (!edges.empty()) mean_edge_ = total / static_cast<double>(edges.size());
+    if (!edges_.empty()) mean_edge_ = total / static_cast<double>(edges_.size());
+    triangle_neighbours_.assign(mesh_.triangle_count(), {-1, -1, -1});
+    std::map<Edge, std::array<int, 2>> first_use;  // edge -> (triangle, side) seen first
+    for (int t = 0; t < mesh_.triangle_count(); ++t)
+        for (int k = 0; k < 3; ++k) {
+            const int a = mesh_.triangles[t][k], b = mesh_.triangles[t][(k + 1) % 3];
+            const auto [it, is_new] = first_use.insert({a < b ? Edge{a, b} : Edge{b, a}, {t, k}});
+            if (is_new) continue;
+            triangle_neighbours_[t][k] = it->second[0];
+            triangle_neighbours_[it->second[0]][it->second[1]] = t;
+        }
 
     // Boundary edges are the outer border plus the incision lips. Only the
     // outer border is pinned; the lips must be free to gape.
@@ -371,66 +402,87 @@ void Simulation::reset() {
 // Grabs
 // ---------------------------------------------------------------------------
 
-bool Simulation::build_patch(const Eigen::Vector2d& point, double r, Grab& g) const {
-    // 1. Is the point on the sheet? Find the triangle containing it in the
-    //    *current* shape (what the user sees). A linear scan is fine for a few
-    //    thousand triangles.
-    int hit = -1;
-    Eigen::Vector3d bary;
-    for (int ei = 0; ei < static_cast<int>(elements_.size()) && hit < 0; ++ei) {
-        const Element& e = elements_[ei];
-        const Eigen::Vector2d a = x_.segment<2>(2 * e.v[0]);
-        const Eigen::Vector2d b = x_.segment<2>(2 * e.v[1]);
-        const Eigen::Vector2d c = x_.segment<2>(2 * e.v[2]);
-        if (!(signed_area(a, b, c) > 0.0)) continue;
-        bary = barycentric(a, b, c, point);
-        if (bary.minCoeff() >= -1e-9) hit = ei;
-    }
-    if (hit < 0) return false;
-
-    // 2. Collect the patch: nodes within the radius, weighted by
-    //    (node area) x (bell-shaped kernel). Weighting by area is what makes the
-    //    pull a *distributed* force that doesn't depend on how finely the mesh
-    //    is divided: the same physical pull at any resolution.
-    //    The patch grows outwards from the hit triangle along mesh edges (a
-    //    "flood fill", or breadth-first search), so it only contains skin
-    //    connected to the grabbed spot: there are no edges across an incision.
-    g = Grab{};
-    if (r > 0.0) {
-        std::vector<char> seen(mesh_.vertex_count(), 0);
-        std::vector<int> queue(elements_[hit].v.begin(), elements_[hit].v.end());
-        for (int v : queue) seen[v] = 1;
-        for (size_t qi = 0; qi < queue.size(); ++qi) {
-            const int i = queue[qi];
-            const double w = node_area_[i] * patch_kernel((x_.segment<2>(2 * i) - point).norm(), r);
-            if (w <= 0.0) continue;  // outside the radius: don't spread further from here
-            g.nodes.push_back(i);
-            g.weights.push_back(w);
-            for (int j : neighbours_[i])
-                if (!seen[j]) {
-                    seen[j] = 1;
-                    queue.push_back(j);
-                }
+std::vector<char> Simulation::triangles_near(int start, const Eigen::Matrix2d& A, const Eigen::Vector2d& origin,
+                                             const Eigen::Vector2d& a, const Eigen::Vector2d& b, double radius) const {
+    std::vector<char> near(mesh_.triangle_count(), 0);
+    near[start] = 1;
+    std::vector<int> queue{start};
+    for (size_t qi = 0; qi < queue.size(); ++qi) {
+        const Triangle& t = mesh_.triangles[queue[qi]];
+        for (int k = 0; k < 3; ++k) {
+            const int next = triangle_neighbours_[queue[qi]][k];
+            if (next < 0 || near[next]) continue;
+            // Step across an edge only where the edge itself is within the radius.
+            const Eigen::Vector2d p = A * (rest_.segment<2>(2 * t[k]) - origin);
+            const Eigen::Vector2d q = A * (rest_.segment<2>(2 * t[(k + 1) % 3]) - origin);
+            if (segment_segment_distance(p, q, a, b) >= radius) continue;
+            near[next] = 1;
+            queue.push_back(next);
         }
     }
-    if (g.nodes.size() >= 3) {
-        g.radius = r;
-    } else {
-        // Radius smaller than the elements: fall back to the containing
-        // triangle, weighted barycentrically (an exact point grab).
-        g.nodes.assign(elements_[hit].v.begin(), elements_[hit].v.end());
-        g.weights = {bary[0], bary[1], bary[2]};
-        g.radius = 0.0;
-    }
+    return near;
+}
+
+// The patch is found by sampling the jaws' disc densely: each sample finds its
+// triangle and shares its weight among the corners by its barycentric
+// coordinates (the "consistent load", as for a suture's bite, see build_bite).
+// The pull is then the same distributed force on every mesh, however coarse or
+// graded, and it stays the same when the skin is re-meshed while held.
+bool Simulation::build_patch(Grab& g) const {
+    MaterialPoint centre;
+    if (!locate_rest(g.rest, g.inside, centre)) return false;
+    std::map<int, double> load;  // node -> weight
     double total = 0.0;
-    for (double w : g.weights) total += w;
-    for (double& w : g.weights) w /= total;  // weights sum to 1
+    if (g.radius > 0.0) {
+        const Eigen::Vector2d zero = Eigen::Vector2d::Zero();
+        const std::vector<char> near = triangles_near(centre.triangle, g.F0, g.rest, zero, zero, g.radius);
+        const Eigen::Matrix2d to_rest = g.F0.inverse();
+        constexpr int n = 12;  // samples along a radius
+        const double ds = g.radius / n;
+        for (int j = -n; j < n; ++j)
+            for (int i = -n; i < n; ++i) {
+                const Eigen::Vector2d q((i + 0.5) * ds, (j + 0.5) * ds);
+                const double k = patch_kernel(q.norm(), g.radius);
+                if (k <= 0.0) continue;
+                Eigen::Vector3d w;
+                const int t = rest_locator_.locate(g.rest + to_rest * q, &w);
+                if (t < 0 || !near[t]) continue;  // off the skin, or across an incision
+                for (int c = 0; c < 3; ++c) load[mesh_.triangles[t][c]] += k * w[c];
+                total += k;
+            }
+    }
+    if (!(total > 0.0)) {
+        // A point grab: the containing triangle, weighted barycentrically.
+        for (int c = 0; c < 3; ++c) load[mesh_.triangles[centre.triangle][c]] += centre.weights[c];
+        total = 1.0;
+    }
+    g.nodes.clear();
+    g.weights.clear();
+    for (const auto& [node, w] : load) {
+        g.nodes.push_back(node);
+        g.weights.push_back(w / total);  // weights sum to 1
+    }
     return true;
 }
 
 bool Simulation::grab(int id, const Eigen::Vector2d& point) {
+    // Which tissue is under the finger in the current shape (what the user sees)?
+    MaterialPoint m;
+    if (!material_point_at(point, m)) return false;
     Grab g;
-    if (!build_patch(point, grab_params_.radius, g)) return false;
+    g.radius = grab_params_.radius;
+    g.rest = point_at(m, rest_);
+    rest_and_inside(mesh_, rest_, g.rest, m.triangle, g.inside);
+    // Its local deformation, averaged over the triangles around it.
+    Eigen::Matrix2d F = Eigen::Matrix2d::Zero();
+    double area = 0.0;
+    for (int v : mesh_.triangles[m.triangle])
+        for (int ei : vertex_elements_[v]) {
+            F += elements_[ei].area * deformation_gradient(elements_[ei], x_);
+            area += elements_[ei].area;
+        }
+    if (area > 0.0 && (F / area).determinant() > 0.05) g.F0 = F / area;
+    if (!build_patch(g)) return false;
     // The patch centre may differ slightly from the clicked point; keep that
     // offset so the skin doesn't jump when grabbed.
     const Eigen::Vector2d centre = grab_point(g, x_);
@@ -445,15 +497,8 @@ void Simulation::adopt_grabs(const Simulation& other) {
     // `other.grabs_` is private, but in C++ "private" means private to the
     // class, not to the object: one Simulation may read another one's members.
     for (const auto& [id, old] : other.grabs_) {
-        const Eigen::Vector2d centre = other.grab_point(old, other.x_);
-        Grab g;
-        if (!build_patch(centre, old.radius, g)) continue;  // skin no longer there
-        const Eigen::Vector2d new_centre = grab_point(g, x_);
-        const Eigen::Vector2d finger = old.target - old.offset;
-        // Keep the spring's stretch (patch centre minus target), hence the force.
-        g.target = new_centre - (centre - old.target);
-        g.offset = g.target - finger;
-        grabs_[id] = std::move(g);
+        Grab g = old;  // same tissue, same finger; only the nodes are new
+        if (build_patch(g)) grabs_[id] = std::move(g);  // else that skin is no longer there
     }
     wake();
 }
@@ -560,9 +605,8 @@ Eigen::Matrix2d Simulation::deformation_gradient(const Element& e, const Eigen::
 //     elimination tree. It depends on the pattern only, so for the same
 //     pattern the numbers computed are identical; it was ~10% of solve time.
 //
-// Sutures and lip contact add entries that come and go (a contact pair forms,
-// a thread goes slack), so they are kept out of the fixed pattern and added on
-// top; the factorisation re-checks the final pattern and redoes its symbolic
+// Lip contact adds entries that come and go (a pair forms, a pair parts), so
+// they are kept out of the fixed pattern and added on top; the factorisation re-checks the final pattern and redoes its symbolic
 // step only when it actually changed.
 struct Simulation::SolverCache::Impl {
     std::vector<char> fixed;          // the pins the pattern was built for
@@ -722,7 +766,7 @@ Eigen::Matrix<double, 6, 6> Simulation::element_hessian(const Element& e, const 
     return params_.thickness * e.area * B.transpose() * K * B;
 }
 
-SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, bool include_grabs) const {
+SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, bool include_springs) const {
     // Sparse matrices are built from a list of (row, col, value) "triplets";
     // duplicates are summed, which is exactly what assembly needs (several
     // elements contribute to the same node pair).
@@ -741,17 +785,17 @@ SparseMatrix Simulation::hessian(const Eigen::VectorXd& x, bool project_psd, boo
         for (int i = 0; i < static_cast<int>(x.size()); ++i) trip.emplace_back(i, i, k * tether_weight(i / 2));
     }
 
-    coupling_triplets(x, project_psd, include_grabs, trip);
+    coupling_triplets(x, project_psd, include_springs, trip);
 
     SparseMatrix H(x.size(), x.size());
     H.setFromTriplets(trip.begin(), trip.end());
     return H;
 }
 
-void Simulation::coupling_triplets(const Eigen::VectorXd& x, bool project_psd, bool include_grabs,
+void Simulation::coupling_triplets(const Eigen::VectorXd& x, bool project_psd, bool include_springs,
                                    std::vector<Eigen::Triplet<double>>& trip) const {
     for (const auto& [id, gr] : grabs_) {
-        if (!include_grabs) break;
+        if (!include_springs) break;
         // p = sum w_a x_a, so d2psi/dx_a dx_b = w_a w_b * (2x2 spring stiffness).
         // Note this couples *every pair* of patch nodes: a dense block. step()
         // therefore never assembles it and uses the Woodbury identity instead.
@@ -764,9 +808,11 @@ void Simulation::coupling_triplets(const Eigen::VectorXd& x, bool project_psd, b
                                           gr.weights[na] * gr.weights[nb] * Kg(i, j));
     }
     for (const auto& [id, su] : sutures_) {
+        if (!include_springs) break;
         // r = sum c_i x_i, so d2E/dx_i dx_j = c_i c_j K (K = 2x2 thread
-        // stiffness). This couples every node of both strips (a dense block),
-        // but a strip has only ~10-30 nodes, so it is assembled directly.
+        // stiffness). Like a grab this couples every pair of nodes of both
+        // strips (a hundred and more on a fine mesh), so step() leaves it to
+        // the Woodbury identity too.
         std::vector<int> nodes;
         std::vector<double> c;
         suture_terms(su, nodes, c);
@@ -865,9 +911,9 @@ SparseMatrix Simulation::constrained_hessian(const Eigen::VectorXd& x, bool proj
             value[c.diagonal_slots[i]] += k * tether_weight(i / 2);
     }
 
-    // Sutures and contact on top (their pattern changes; see above).
+    // Contact on top (its pattern changes; see above).
     std::vector<Eigen::Triplet<double>> trip;
-    coupling_triplets(x, project_psd, /*include_grabs=*/false, trip);
+    coupling_triplets(x, project_psd, /*include_springs=*/false, trip);
     trip.erase(std::remove_if(trip.begin(), trip.end(),
                               [this](const Eigen::Triplet<double>& t) { return fixed_[t.row()] || fixed_[t.col()]; }),
                trip.end());
@@ -1045,7 +1091,7 @@ double Simulation::nearest_cut_point(const Eigen::Vector2d& X, Eigen::Vector2d& 
 //
 // Samples must stay on the needle's side of the incision (near W the strip
 // touches the cut, where both lips share rest positions). So only triangles
-// reachable from the needle hole along mesh edges, without crossing the cut,
+// reachable from the needle hole within the strip, without crossing the cut,
 // may receive load.
 Simulation::Bite Simulation::build_bite(const MaterialPoint& entry) const {
     Bite bite;
@@ -1054,23 +1100,10 @@ Simulation::Bite Simulation::build_bite(const MaterialPoint& entry) const {
     bite.depth = nearest_cut_point(X, W);
     const double hw = 0.5 * suture_params_.strip_width;
 
-    // 1. Nodes reachable from the needle hole without crossing an incision,
-    //    within reach of the strip.
-    const int n = mesh_.vertex_count();
-    const double reach = hw + 1.5 * mean_edge_;
-    std::vector<char> reachable(n, 0);
+    // 1. Triangles reachable from the needle hole without crossing an incision.
+    const std::vector<char> near = triangles_near(entry.triangle, Eigen::Matrix2d::Identity(), Eigen::Vector2d::Zero(),
+                                                  X, W, hw);
     const Triangle& start = mesh_.triangles[entry.triangle];
-    std::vector<int> queue(start.begin(), start.end());
-    for (int v : queue) reachable[v] = 1;
-    for (size_t qi = 0; qi < queue.size(); ++qi) {
-        const int i = queue[qi];
-        if (point_segment_distance(rest_.segment<2>(2 * i), X, W) > reach) continue;
-        for (int j : neighbours_[i])
-            if (!reachable[j]) {
-                reachable[j] = 1;
-                queue.push_back(j);
-            }
-    }
 
     // 2. Sample the strip on a fine grid aligned with it.
     const Eigen::Vector2d axis = (bite.depth > 1e-9) ? Eigen::Vector2d((W - X) / bite.depth) : Eigen::Vector2d(1, 0);
@@ -1091,7 +1124,7 @@ Simulation::Bite Simulation::build_bite(const MaterialPoint& entry) const {
             const int t = rest_locator_.locate(p, &w, 1e-9);
             if (t < 0) continue;  // off the sheet, or in the gap of an incision
             const Triangle& tri = mesh_.triangles[t];
-            if (!reachable[tri[0]] || !reachable[tri[1]] || !reachable[tri[2]]) continue;  // other lip
+            if (!near[t]) continue;  // other lip
             for (int k = 0; k < 3; ++k) load[tri[k]] += q * w[k];
         }
     }
@@ -1230,6 +1263,7 @@ int Simulation::add_suture(const MaterialPoint& a, const MaterialPoint& b, doubl
     const int id = next_suture_id_++;
     sutures_[id] = std::move(s);
     wake();
+    lift_if_far(sutures_.at(id));
     return id;
 }
 
@@ -1490,17 +1524,6 @@ bool Simulation::opposite_lip_point(const MaterialPoint& p, MaterialPoint& out) 
     return best >= 0.0;
 }
 
-// A material point's rest position X, and a point nudged a hair from X into
-// its own triangle (towards the centroid). On an incision both lips share X;
-// the nudged point lies on the correct lip.
-static void rest_and_inside(const TriMesh& mesh, const Eigen::VectorXd& rest, const Eigen::Vector2d& X, int triangle,
-                            Eigen::Vector2d& inside) {
-    const Triangle& t = mesh.triangles[triangle];
-    const Eigen::Vector2d centroid =
-        (rest.segment<2>(2 * t[0]) + rest.segment<2>(2 * t[1]) + rest.segment<2>(2 * t[2])) / 3.0;
-    inside = X + 1e-3 * (centroid - X);
-}
-
 bool Simulation::suture_record(int id, SutureRecord& out) const {
     auto it = sutures_.find(id);
     if (it == sutures_.end()) return false;
@@ -1540,6 +1563,7 @@ int Simulation::restore_suture(const SutureRecord& r) {
     sutures_[id] = std::move(s);
     next_suture_id_ = std::max(next_suture_id_, id + 1);
     wake();
+    lift_if_far(sutures_.at(id));
     return id;
 }
 
@@ -1548,10 +1572,22 @@ int Simulation::restore_suture(const SutureRecord& r) {
 void Simulation::adopt_sutures(const Simulation& other) {
     for (const auto& [id, su] : other.sutures_) {
         SutureRecord r;
-        if (other.suture_record(id, r)) restore_suture(r);
+        if (!other.suture_record(id, r) || restore_suture(r) != id) continue;
+        // A thread in the hand stays in the hand.
+        Suture& s = sutures_.at(id);
+        s.pull = su.pull;
+        s.grab_L = su.grab_L;
+        s.grab_slid = su.grab_slid;
     }
     next_suture_id_ = std::max(next_suture_id_, other.next_suture_id_);
     wake();
+    // Lifted skin stays lifted, a tangle being freed stays so.
+    lips_ = other.lips_;
+    pairs_valid_ = false;
+    free_attempts_ = other.free_attempts_;
+    free_iterations_ = other.free_iterations_;
+    free_pressure_ = other.free_pressure_;
+    free_overlap_ = other.free_overlap_;
 }
 
 std::vector<SutureBreak> Simulation::take_suture_breaks() {
@@ -1649,7 +1685,7 @@ const std::vector<Simulation::ContactPair>& Simulation::contact_pairs(const Eige
 
 std::vector<Simulation::ContactPair> Simulation::find_contact_pairs(const Eigen::VectorXd& x) const {
     std::vector<ContactPair> pairs;
-    if (!contact_params_.enabled || lip_segments_.empty()) return pairs;
+    if (!contact_params_.enabled || lips_ != Lips::Contact || lip_segments_.empty()) return pairs;
 
     // 1. Which lip nodes lie inside skin that is not their own? A grid of
     //    the triangles in their current shape answers "which triangle is
@@ -1756,7 +1792,7 @@ void Simulation::pair_gap(const ContactPair& c, const Eigen::VectorXd& x, int no
 // search is checked continuously: did an undetected lip node pass into skin
 // through one lip and out through another? Then the step is too long.
 bool Simulation::tunnels(const Eigen::VectorXd& from, const Eigen::VectorXd& to) const {
-    if (!contact_params_.enabled || lip_segments_.empty()) return false;
+    if (!contact_params_.enabled || lips_ != Lips::Contact || lip_segments_.empty()) return false;
     std::vector<char> detected(mesh_.vertex_count(), 0);
     for (const ContactPair& c : contact_pairs(to)) detected[c.node] = 1;
 
@@ -1827,6 +1863,89 @@ bool Simulation::tunnels(const Eigen::VectorXd& from, const Eigen::VectorXd& to)
     return false;
 }
 
+// ---------------------------------------------------------------------------
+// Freeing tangled lips
+// ---------------------------------------------------------------------------
+//
+// Contact pushes a lip node back to the *nearest* lip. That is right for lips
+// pressed together, but not once a whole corner of a flap lies on top of the
+// skin beside it: its nodes are then nearest to different sides and are pushed
+// different ways, and the corner stays stuck there, a triangular patch of
+// doubled skin that no suture can pull straight. It gets there because the
+// sheet is flat: a surgeon lifts a flap over the wound's edge and lays it
+// down, the 2D sheet has to shove it past.
+//
+// Two remedies:
+//  - Lifted: when a suture is tied across a gap, the skin first travels to
+//    its new place with contact off, as if lifted, then is laid down.
+//  - Freeing: skin found lying on other skin at equilibrium is pushed apart
+//    with the energy  E = p h x (overlapping area).  Its force is a uniform
+//    pressure p on every stretch of lip that lies on other skin, pushing that
+//    lip back towards its own tissue. No "nearest" is involved, so all nodes
+//    of a corner agree on the way out, and every step makes the overlap
+//    smaller. The pressure rises until the overlap is gone; then contact
+//    takes over again with lips that at most touch.
+//
+// Neither changes the equilibrium's equations: the final state is always a
+// solution with contact on.
+
+void Simulation::set_lips(Lips mode) {
+    lips_ = mode;
+    pairs_valid_ = false;  // contact_pairs() depends on the mode
+    free_iterations_ = 0;
+    free_overlap_ = kInf;
+    free_pressure_ = params_.shear_modulus + params_.fibre_stiffness;
+    converged_ = false;
+    stall_best_ = kInf;
+    stall_count_ = 0;
+}
+
+void Simulation::lift_if_far(const Suture& s) {
+    if (!contact_params_.enabled || !s.locked) return;
+    const double gap = (strip_point(s.bite_a, x_) - strip_point(s.bite_b, x_)).norm();
+    if (gap - s.rest_length > kLiftDistance) set_lips(Lips::Lifted);
+}
+
+bool Simulation::tangled() const {
+    if (lip_segments_.empty()) return false;
+    const Eigen::Map<const Eigen::Matrix2Xd> pos(x_.data(), 2, mesh_.vertex_count());
+    const TriangleLocator locator(pos, mesh_.triangles);
+    // Pressed lips overlap by hundredths of a mm, far less than an element, so
+    // no vertex inside the skin is ever covered by other skin. In a tangle some
+    // are, or a lip lies deep in other skin.
+    for (int v = 0; v < mesh_.vertex_count(); ++v) {
+        if (vertex_elements_[v].empty()) continue;
+        if (lip_length_[v] <= 0.0 && locator.locate(pos.col(v), nullptr, -1e-3, v) >= 0) return true;
+    }
+    for (const ContactPair& c : contact_pairs(x_))
+        if (-c.gap > kTangleDepth) return true;
+    return false;
+}
+
+double Simulation::overlap_gradient(const Eigen::VectorXd& x, double pressure, Eigen::VectorXd& g) const {
+    const Eigen::Map<const Eigen::Matrix2Xd> pos(x.data(), 2, mesh_.vertex_count());
+    const TriangleLocator locator(pos, mesh_.triangles);
+    constexpr int n = 4;  // sample points per lip edge
+    double overlapped = 0.0;
+    for (const LipSegment& s : lip_segments_) {
+        const Eigen::Vector2d u = pos.col(s.u), v = pos.col(s.v), along = v - u;
+        const Eigen::Vector2d inward(-along.y(), along.x());  // towards its own tissue, |inward| = length
+        for (int k = 0; k < n; ++k) {
+            const double t = (k + 0.5) / n;
+            // Skip the lip's own triangle: it is the only one of its own skin
+            // that a point inside the edge touches, and it has u as a corner.
+            if (locator.locate(u + t * along, nullptr, -1e-3, s.u) < 0) continue;
+            const Eigen::Vector2d f = pressure * params_.thickness / n * inward;
+            g.segment<2>(2 * s.u) -= (1.0 - t) * f;
+            g.segment<2>(2 * s.v) -= t * f;
+            overlapped += along.norm() / n;
+        }
+    }
+    for (int i = 0; i < g.size(); ++i)
+        if (fixed_[i]) g[i] = 0.0;
+    return overlapped;
+}
+
 ContactInfo Simulation::contact_info() const {
     ContactInfo info;
     info.node_pressure = Eigen::VectorXd::Zero(mesh_.vertex_count());
@@ -1857,8 +1976,9 @@ StepInfo Simulation::step(int max_iterations) {
     }
 
     StepInfo info;
-    const double tol = residual_tolerance();
-    const double max_step = kMaxStepFraction * mean_edge_;
+    // Lifted skin only needs to be roughly in place before it is laid down.
+    const double tol = residual_tolerance() * (lips_ == Lips::Lifted ? 1e4 : 1.0);
+    const double max_step = kMaxStepFraction * max_edge_;
 
     auto free_gradient = [this](const Eigen::VectorXd& x) {
         Eigen::VectorXd g = gradient(x);
@@ -1870,6 +1990,8 @@ StepInfo Simulation::step(int max_iterations) {
     Eigen::VectorXd g = free_gradient(x_);
     double E = energy(x_);
     info.residual = max_node_force(g);
+    // The overlap's push is not in g: skin with a tangle to free is not at rest.
+    if (lips_ == Lips::Freeing) info.residual = std::max(info.residual, 2.0 * tol);
 
     for (int it = 0; it < max_iterations && info.residual > tol; ++it) {
         // 1. Newton direction: solve H d = -g. The quadratic model of E around x
@@ -1892,7 +2014,19 @@ StepInfo Simulation::step(int max_iterations) {
         //    That costs 2m extra sparse solves and one tiny dense 2m x 2m solve.
         //    Because A is positive definite and U C U^T is positive semi-definite
         //    (the finger springs are convex), checking A alone is enough.
-        const int m = static_cast<int>(grabs_.size());
+        const bool freeing = lips_ == Lips::Freeing;
+        Eigen::VectorXd push;  // the overlap's share of the gradient
+        if (freeing) {
+            push = -g;
+            const double overlap = overlap_gradient(x_, free_pressure_, g);
+            // Not shrinking: push harder (up to ~1000 times the skin's stiffness).
+            if (overlap > 0.95 * free_overlap_ && free_iterations_ < 40) free_pressure_ *= 1.25;
+            free_overlap_ = overlap;
+            push += g;
+        }
+        //    Sutures are the same kind of term (the gap between two weighted
+        //    patches, a convex 2x2 spring), so they are handled the same way.
+        const int m = static_cast<int>(grabs_.size() + sutures_.size());
         Eigen::MatrixXd U = Eigen::MatrixXd::Zero(x_.size(), 2 * m);
         Eigen::MatrixXd C = Eigen::MatrixXd::Zero(2 * m, 2 * m);
         {
@@ -1904,6 +2038,17 @@ StepInfo Simulation::step(int max_iterations) {
                         if (!fixed_[dof]) U(dof, 2 * j + i) = gr.weights[a];  // pinned dofs can't move
                     }
                 C.block<2, 2>(2 * j, 2 * j) = grab_stiffness(grab_point(gr, x_) - gr.target);
+                ++j;
+            }
+            for (const auto& [id, su] : sutures_) {
+                std::vector<int> nodes;
+                std::vector<double> c;
+                suture_terms(su, nodes, c);
+                for (size_t a = 0; a < nodes.size(); ++a)
+                    for (int i = 0; i < 2; ++i)
+                        if (!fixed_[2 * nodes[a] + i]) U(2 * nodes[a] + i, 2 * j + i) += c[a];
+                C.block<2, 2>(2 * j, 2 * j) = suture_stiffness(
+                    strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_), su.rest_length, su.pull);
                 ++j;
             }
         }
@@ -1947,11 +2092,59 @@ StepInfo Simulation::step(int max_iterations) {
         }
         if (!solved) d = -g / diag_scale;
 
-        // 2. Step clamp: never move a node more than half an element per
-        //    iteration. Newton's quadratic model is only trustworthy nearby.
+        // 2. Step clamp: Newton's quadratic model is only trustworthy nearby.
+        //    What matters is how much each triangle changes, not how far it
+        //    travels, so no edge may change by more than a fraction of its
+        //    length per iteration, whatever its size (the mesh is graded). A
+        //    looser cap on the travel itself keeps contact in view.
         double largest = 0.0;
         for (int i = 0; i < mesh_.vertex_count(); ++i) largest = std::max(largest, d.segment<2>(2 * i).norm());
-        if (largest > max_step) d *= max_step / largest;
+        double change = 0.0;
+        for (const Edge& e : edges_) {
+            const Eigen::Vector2d now = x_.segment<2>(2 * e[1]) - x_.segment<2>(2 * e[0]);
+            const Eigen::Vector2d by = d.segment<2>(2 * e[1]) - d.segment<2>(2 * e[0]);
+            change = std::max(change, std::sqrt(by.squaredNorm() / std::max(now.squaredNorm(), 1e-24)));
+        }
+        const double clamp = std::max({1.0, largest / max_step, change / kMaxEdgeChange});
+        if (clamp > 1.0) d /= clamp;
+
+        if (freeing) {
+            // Line search with the push held constant over the step (a dead
+            // load, whose energy is push . displacement): its true energy, the
+            // overlapping area, is costly and changes in jumps. The skin's own
+            // energy must be searched, because collagen stiffens
+            // exponentially: a step a little too long costs not a few percent
+            // but hundreds of orders of magnitude.
+            const double along = g.dot(d), push_along = push.dot(d);
+            double alpha = 1.0;
+            bool moved = false;
+            for (int cut = 0; cut <= kMaxLineSearchCuts && !moved; ++cut) {
+                const Eigen::VectorXd x_new = x_ + alpha * d;
+                const double E_new = energy(x_new);
+                moved = std::isfinite(E_new) && E_new + alpha * push_along <= E + kArmijo * alpha * along;
+                if (moved) {
+                    x_ = x_new;
+                } else {
+                    alpha *= 0.5;
+                    ++info.line_search_cuts;
+                }
+            }
+            ++info.iterations;
+            // Free, or not to be freed: back to contact either way.
+            if (++free_iterations_ >= kFreeIterations || !moved) {
+                set_lips(Lips::Contact);
+            } else {
+                lips_ = Lips::Contact;  // tangled() measures with contact on
+                pairs_valid_ = false;
+                if (tangled()) lips_ = Lips::Freeing;
+                pairs_valid_ = false;
+                if (lips_ == Lips::Contact) set_lips(Lips::Contact);
+            }
+            g = free_gradient(x_);
+            E = energy(x_);
+            info.residual = std::max(max_node_force(g), 2.0 * tol);  // not at rest yet
+            continue;
+        }
 
         // Safety net: d must point downhill (slope = dE/dalpha < 0).
         double slope = g.dot(d);
@@ -2038,9 +2231,21 @@ StepInfo Simulation::step(int max_iterations) {
     info.energy = E;
     info.converged = info.residual <= tol || info.stalled;
     converged_ = info.converged;
+    if (converged_ && contact_params_.enabled) {
+        if (lips_ == Lips::Lifted) {
+            set_lips(Lips::Contact);  // lay it down
+            info.converged = false;
+        }
+        if (free_attempts_ < kFreeAttempts && tangled()) {
+            const int attempts = free_attempts_ + 1;
+            set_lips(Lips::Freeing);
+            free_attempts_ = attempts;
+            info.converged = false;
+        }
+    }
     // At equilibrium, a suture pulled beyond its thread's strength snaps;
     // the sheet then has to settle again.
-    if (converged_ && snap_overloaded_suture()) info.converged = false;
+    if (converged_ && info.converged && snap_overloaded_suture()) info.converged = false;
     last_info_ = info;
     return info;
 }

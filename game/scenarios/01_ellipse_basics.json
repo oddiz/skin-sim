@@ -34,8 +34,8 @@
     }
   },
   "reference": {
-    "tension_kpa": 7.55,
-    "max_excess": 0.12
+    "tension_kpa": 7.63,
+    "max_excess": 0.1
   },
   "tips": {
     "lesion": "Keep the outline outside the margin circle all round: the margin is measured from the lesion's edge to the edge of the defect.",

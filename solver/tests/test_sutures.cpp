@@ -60,7 +60,7 @@ TEST_CASE("suture energy: gradient and Hessian match finite differences") {
     REQUIRE(sim.add_suture(lip_point(sim, -3.3, +1), lip_point(sim, 2.1, -1)) > 0);
 
     std::mt19937 rng(3);
-    std::uniform_real_distribution<double> noise(-0.3, 0.3);
+    std::uniform_real_distribution<double> noise(-0.04, 0.04);  // small next to the finest elements (0.3 mm)
     Eigen::VectorXd x = sim.dofs();
     for (int i = 0; i < x.size(); ++i) x[i] += noise(rng);
 
@@ -235,7 +235,7 @@ TEST_CASE("taut suture with a tied length: gradient and Hessian match finite dif
     // Small noise: the triangles along the incision are only 1.25 mm, and an
     // inverted one would make the energy infinite (nothing to differentiate).
     std::mt19937 rng(5);
-    std::uniform_real_distribution<double> noise(-0.1, 0.1);
+    std::uniform_real_distribution<double> noise(-0.04, 0.04);  // small next to the finest elements (0.3 mm)
     Eigen::VectorXd x = sim.dofs();
     for (int i = 0; i < x.size(); ++i) x[i] += noise(rng);
     const Eigen::VectorXd g = sim.gradient(x);

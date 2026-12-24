@@ -242,7 +242,7 @@ CutOptions SheetGeometry::cut_options() const {
     CutOptions o;
     o.spacing = g.cut_spacing();
     o.snap = 0.45 * o.spacing;
-    o.endpoint_snap = 1.6 * o.spacing;  // 2 mm at the default element size
+    o.endpoint_snap = 1.6 * o.spacing;  // 1 mm at the default element size
     o.bounds = g.cut_bounds();
     return o;
 }
@@ -335,23 +335,118 @@ int remove_islands(TriMesh& mesh, const std::vector<Eigen::Vector2d>& points) {
     return static_cast<int>(remove.size());
 }
 
-TriMesh mesh_sheet(const SheetGeometry& geometry, const CutGraph& cuts_in, const std::vector<Eigen::Vector2d>& excised) {
+namespace {
+
+// The incisions' own wishes, added to the size field: cut_spacing along them,
+// finer at tips and junctions (the stress peaks there) and where another
+// incision runs close by (a narrow strip of skin still needs a few elements
+// across to bend).
+void request_cuts(SizeField& field, const SheetGeometry& g, const CutGraph& cuts) {
+    std::vector<int> degree(cuts.points.size(), 0);
+    for (const Edge& e : cuts.segments) ++degree[e[0]], ++degree[e[1]];
+    for (const Edge& e : cuts.segments) {
+        const Eigen::Vector2d a = cuts.points[e[0]], b = cuts.points[e[1]];
+        const int n = std::max(1, static_cast<int>(std::ceil((b - a).norm() / field.cell())));
+        for (int k = 0; k <= n; ++k) field.request(a + (b - a) * (static_cast<double>(k) / n), g.cut_spacing());
+    }
+    for (int p = 0; p < static_cast<int>(cuts.points.size()); ++p) {
+        const Eigen::Vector2d X = cuts.points[p];
+        double h = g.cut_spacing();
+        if (degree[p] != 2) h = g.finest_size();
+        for (const Edge& e : cuts.segments) {
+            if (e[0] == p || e[1] == p) {
+                h = std::min(h, (cuts.points[e[0]] - cuts.points[e[1]]).norm());
+            } else {
+                h = std::min(h, point_segment_distance(X, cuts.points[e[0]], cuts.points[e[1]]));
+            }
+        }
+        field.request(X, std::max(h, g.finest_size()));
+    }
+}
+
+// Points in square buckets, to find "is there a point within r of p?" quickly.
+class PointGrid {
+public:
+    explicit PointGrid(double cell) : cell_(cell) {}
+    void add(const Eigen::Vector2d& p) { buckets_[key(p)].push_back(p); }
+    bool any_within(const Eigen::Vector2d& p, double r) const {
+        const int n = static_cast<int>(std::ceil(r / cell_));
+        const auto [ci, cj] = key(p);
+        for (int j = cj - n; j <= cj + n; ++j)
+            for (int i = ci - n; i <= ci + n; ++i) {
+                const auto it = buckets_.find({i, j});
+                if (it == buckets_.end()) continue;
+                for (const Eigen::Vector2d& q : it->second)
+                    if ((p - q).squaredNorm() < r * r) return true;
+            }
+        return false;
+    }
+
+private:
+    std::pair<int, int> key(const Eigen::Vector2d& p) const {
+        return {static_cast<int>(std::floor(p.x() / cell_)), static_cast<int>(std::floor(p.y() / cell_))};
+    }
+    double cell_;
+    std::map<std::pair<int, int>, std::vector<Eigen::Vector2d>> buckets_;
+};
+
+// Delaunay refinement, one batch: propose the circumcentre of every triangle
+// that is too big for the size field or too thin, and keep those with enough
+// room around them. (The circumcentre is as far as possible from the
+// triangle's corners, so inserting it there never makes short edges.)
+// Returns the number of points added.
+int refine(std::vector<Eigen::Vector2d>& pts, const std::vector<Triangle>& tris, const SizeField& field,
+           const Eigen::AlignedBox2d& box, const std::vector<std::array<Eigen::Vector2d, 2>>& cut_segments) {
+    PointGrid grid(field.coarse());
+    for (const Eigen::Vector2d& p : pts) grid.add(p);
+    int added = 0;
+    for (const Triangle& t : tris) {
+        const Eigen::Vector2d a = pts[t[0]], b = pts[t[1]] - a, c = pts[t[2]] - a;
+        const double d = 2.0 * (b.x() * c.y() - b.y() * c.x());
+        if (!(d > 1e-12)) continue;
+        const Eigen::Vector2d u((c.y() * b.squaredNorm() - b.y() * c.squaredNorm()) / d,
+                                (b.x() * c.squaredNorm() - c.x() * b.squaredNorm()) / d);
+        const Eigen::Vector2d p = a + u;
+        if (!box.contains(p)) continue;
+        const double h = field.at(p), radius = u.norm();
+        // An equilateral triangle of edge h has circumradius 0.58 h.
+        const bool big = radius > 0.85 * h;
+        const bool thin = min_angle_deg(a, a + b, a + c) < 25.0;
+        if (!big && !thin) continue;
+        if (grid.any_within(p, 0.6 * h)) continue;
+        bool clear = true;
+        for (const auto& s : cut_segments)
+            if (point_segment_distance(p, s[0], s[1]) < 0.45 * h) {
+                clear = false;
+                break;
+            }
+        if (!clear) continue;
+        pts.push_back(p);
+        grid.add(p);
+        ++added;
+    }
+    return added;
+}
+
+}  // namespace
+
+SizeField mesh_sizing(const SheetGeometry& geometry, const CutGraph& cuts, const SizeField& sizing) {
+    const SheetGeometry g = sanitized(geometry);
+    SizeField field(g);
+    field.request(sizing);
+    request_cuts(field, g, cuts);
+    field.clamp_below(g.finest_size());
+    field.grade(kSizeGrading);
+    return field;
+}
+
+TriMesh mesh_sheet(const SheetGeometry& geometry, const CutGraph& cuts_in, const std::vector<Eigen::Vector2d>& excised,
+                   const SizeField& sizing) {
     const SheetGeometry g = sanitized(geometry);
     const double W = g.width, H = g.height, h = g.element_size;
     const int nx = cells_along(W, h), ny = cells_along(H, h);
     const double dx = W / nx, dy = H / ny;
 
-    // --- 1. Outline, counter-clockwise from the bottom-left corner. ---------
-    std::vector<Eigen::Vector2d> pts;
-    for (int i = 0; i < nx; ++i) pts.emplace_back(-0.5 * W + i * dx, -0.5 * H);
-    for (int j = 0; j < ny; ++j) pts.emplace_back(0.5 * W, -0.5 * H + j * dy);
-    for (int i = nx; i > 0; --i) pts.emplace_back(-0.5 * W + i * dx, 0.5 * H);
-    for (int j = ny; j > 0; --j) pts.emplace_back(-0.5 * W, -0.5 * H + j * dy);
-    const int n_outline = static_cast<int>(pts.size());
-    std::vector<Edge> constraints;
-    for (int k = 0; k < n_outline; ++k) constraints.push_back(make_edge(k, (k + 1) % n_outline));
-
-    // --- 2. Incisions. -------------------------------------------------------
     // Re-check the PSLG rules: bad input here would crash inside CDT.
     Eigen::AlignedBox2d bounds = g.cut_bounds();
     bounds.extend(bounds.min() - Eigen::Vector2d::Constant(1e-6 * h));
@@ -360,14 +455,36 @@ TriMesh mesh_sheet(const SheetGeometry& geometry, const CutGraph& cuts_in, const
     const CutGraph empty;
     const CutGraph& cuts = cuts_ok ? cuts_in : empty;
 
+    const SizeField field = mesh_sizing(g, cuts, sizing);
+
+    // --- 1. Outline, counter-clockwise from the bottom-left corner. ---------
+    std::vector<Eigen::Vector2d> pts;
+    auto add_side = [&](const Eigen::Vector2d& a, const Eigen::Vector2d& b, int cells) {
+        for (int i = 0; i < cells; ++i) {
+            const Eigen::Vector2d p = a + (b - a) * (static_cast<double>(i) / cells);
+            const Eigen::Vector2d q = a + (b - a) * (static_cast<double>(i + 1) / cells);
+            const int pieces = 1 << field.level_at(0.5 * (p + q));
+            for (int k = 0; k < pieces; ++k) pts.push_back(p + (q - p) * (static_cast<double>(k) / pieces));
+        }
+    };
+    const Eigen::Vector2d c0(-0.5 * W, -0.5 * H), c1(0.5 * W, -0.5 * H), c2(0.5 * W, 0.5 * H), c3(-0.5 * W, 0.5 * H);
+    add_side(c0, c1, nx);
+    add_side(c1, c2, ny);
+    add_side(c2, c3, nx);
+    add_side(c3, c0, ny);
+    const int n_outline = static_cast<int>(pts.size());
+    std::vector<Edge> constraints;
+    for (int k = 0; k < n_outline; ++k) constraints.push_back(make_edge(k, (k + 1) % n_outline));
+
+    // --- 2. Incisions. -------------------------------------------------------
     const int cut_base = static_cast<int>(pts.size());
     for (const Eigen::Vector2d& p : cuts.points) pts.push_back(p);
     std::vector<std::array<Eigen::Vector2d, 2>> cut_segments;  // geometry, for seed clearance
     for (const Edge& e : cuts.segments) {
-        // Long segments (e.g. from an API caller rather than add_cut) are
-        // subdivided so the lips are resolved at the cut spacing.
+        // Subdivided where the size field asks for more than the cut's own points.
         const Eigen::Vector2d a = cuts.points[e[0]], b = cuts.points[e[1]];
-        const int pieces = std::max(1, static_cast<int>(std::ceil((b - a).norm() / g.cut_spacing() - 0.25)));
+        const double wanted = std::min({field.at(a), field.at(0.5 * (a + b)), field.at(b)});
+        const int pieces = std::max(1, static_cast<int>(std::ceil((b - a).norm() / wanted - 0.25)));
         int prev = cut_base + e[0];
         for (int k = 1; k <= pieces; ++k) {
             int cur = cut_base + e[1];
@@ -382,34 +499,48 @@ TriMesh mesh_sheet(const SheetGeometry& geometry, const CutGraph& cuts_in, const
     }
     const int n_fixed = static_cast<int>(pts.size());  // outline + cut points never move
 
-    // --- 3. Hexagonal lattice of interior seeds. ------------------------------
+    // --- 3. Nested hexagonal lattices of interior seeds. ----------------------
     // Rows dx*sqrt(3)/2 apart, every other row shifted by half a step: the
-    // Delaunay triangulation of this is (nearly) equilateral triangles.
+    // Delaunay triangulation of this is (nearly) equilateral triangles. Level k
+    // has 2^k times the resolution and contains every point of level k - 1.
     const int rows = std::max(1, static_cast<int>(std::lround(H / (dx * std::sqrt(3.0) / 2.0))));
-    const double row_dy = H / rows;
-    const double clearance = 0.6 * h;  // seeds this close to a cut are dropped
-    for (int r = 1; r < rows; ++r) {
-        const double y = -0.5 * H + r * row_dy;
-        const double shift = (r % 2) ? 0.5 : 0.0;
-        for (int i = 0; i <= nx; ++i) {
-            const double x = -0.5 * W + (i + shift) * dx;
-            if (x < -0.5 * W + 0.25 * dx || x > 0.5 * W - 0.25 * dx) continue;
-            const Eigen::Vector2d p(x, y);
-            bool clear = true;
-            for (const auto& s : cut_segments)
-                if (point_segment_distance(p, s[0], s[1]) < clearance) {
-                    clear = false;
-                    break;
-                }
-            if (clear) pts.push_back(p);
+    for (int level = 0; level <= kMaxSizeLevel; ++level) {
+        const int f = 1 << level;
+        const double sx = dx / f, sy = H / (rows * f);
+        for (int r = 1; r < rows * f; ++r) {
+            const double y = -0.5 * H + r * sy;
+            // Row r starts r half-steps to the right, which nests exactly
+            // across levels (coarse row r is fine row 2r); whole steps drop out.
+            const double shift = 0.5 * (r % 2);
+            // A point is in the coarser lattice if its lattice coordinates
+            // (row, and column counted along the slanted axis) are both even.
+            for (int i = 0; i <= nx * f; ++i) {
+                const int slanted = i - r / 2;
+                if (level > 0 && r % 2 == 0 && slanted % 2 == 0) continue;
+                const double x = -0.5 * W + (i + shift) * sx;
+                if (x < -0.5 * W + 0.25 * sx || x > 0.5 * W - 0.25 * sx) continue;
+                const Eigen::Vector2d p(x, y);
+                const int wanted = field.level_at(p);
+                if (wanted < level) continue;
+                const double clearance = 0.6 * h / (1 << wanted);  // too close to a cut: dropped
+                bool clear = true;
+                for (const auto& s : cut_segments)
+                    if (point_segment_distance(p, s[0], s[1]) < clearance) {
+                        clear = false;
+                        break;
+                    }
+                if (clear) pts.push_back(p);
+            }
         }
     }
-    std::vector<char> movable(pts.size(), 0);
-    std::fill(movable.begin() + n_fixed, movable.end(), 1);
 
-    // --- 4. Triangulate, smoothing in between. ------------------------------
+    // --- 4. Triangulate, smoothing and refining in between. ------------------
     // Smoothing moves points, after which a different connectivity may be
-    // more Delaunay, so re-triangulate after every pass (CDT is fast: ~1 ms).
+    // more Delaunay, so re-triangulate after every pass (CDT is fast: ~1 ms
+    // per thousand points).
+    Eigen::AlignedBox2d inner(c0, c2);
+    inner.min() += Eigen::Vector2d::Constant(0.3 * g.finest_size());
+    inner.max() -= Eigen::Vector2d::Constant(0.3 * g.finest_size());
     Triangulated tri;
     for (int pass = 0;; ++pass) {
         if (!triangulate(pts, constraints, tri)) {
@@ -418,6 +549,11 @@ TriMesh mesh_sheet(const SheetGeometry& geometry, const CutGraph& cuts_in, const
             return cuts.empty() ? make_rectangle_mesh(W, H, h) : mesh_sheet(g, CutGraph{});
         }
         if (pass == kSmoothingPasses) break;
+        if (pass > 0 && refine(pts, tri.triangles, field, inner, cut_segments) > 0 &&
+            !triangulate(pts, constraints, tri))
+            return cuts.empty() ? make_rectangle_mesh(W, H, h) : mesh_sheet(g, CutGraph{});
+        std::vector<char> movable(pts.size(), 0);
+        std::fill(movable.begin() + n_fixed, movable.end(), 1);
         smooth(pts, movable, tri.triangles);
     }
 

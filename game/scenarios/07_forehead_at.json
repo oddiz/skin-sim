@@ -37,8 +37,8 @@
     }
   },
   "reference": {
-    "tension_kpa": 14.93,
-    "max_excess": 0.33
+    "tension_kpa": 14.47,
+    "max_excess": 0.27
   },
   "tips": {
     "lesion": "Keep the triangle's sides outside the margin circle all round.",

@@ -81,7 +81,7 @@ TEST_CASE("pulled thread: gradient and Hessian match finite differences in every
         if (std::string(branch) != "slack") REQUIRE(sim.set_suture_pull(id, 0.4));
 
         std::mt19937 rng(7);
-        std::uniform_real_distribution<double> noise(-0.2, 0.2);
+        std::uniform_real_distribution<double> noise(-0.04, 0.04);  // small next to the finest elements (0.3 mm)
         Eigen::VectorXd x = sim.dofs();
         for (int i = 0; i < x.size(); ++i) x[i] += noise(rng);
 

@@ -26,6 +26,9 @@ constexpr real_t kWireLift = 0.05f;  // mm
 // Markings and lesion outlines are sampled this densely (mm) along the skin,
 // so they bend with it (see solver/src/marks.cpp).
 constexpr double kMarkStepMm = 0.5;
+// While a finger holds the skin, the solver gets this long per frame
+// (microseconds), so the hand keeps getting an answer on a fine mesh too.
+constexpr uint64_t kDragBudgetUs = 25000;
 // Incision lips are drawn a little higher still, so they sit on top of the wireframe.
 constexpr real_t kLipLift = 0.1f;  // mm
 // The wound bed (the tissue under the skin, seen when a wound opens) lies
@@ -427,16 +430,40 @@ void SkinSheet::_process(double p_delta) {
     // Measure solver time so the HUD can show whether we fit in the frame budget
     // (16.7 ms at 60 frames per second, shared with rendering).
     const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
-    last_step_ = s->step(iterations_per_frame_);
+    if (s->grab_count() == 0) {
+        last_step_ = s->step(iterations_per_frame_);
+    } else {
+        // A moving finger asks for a new equilibrium every frame, so finishing
+        // each one only makes the skin lag behind it. Spend a fixed time, at
+        // least one iteration, and carry on from there in the next frame. Where
+        // the skin comes to rest does not depend on it.
+        last_step_ = s->step(1);
+        while (!last_step_.converged && last_step_.iterations < iterations_per_frame_ &&
+               Time::get_singleton()->get_ticks_usec() - t0 < kDragBudgetUs) {
+            const skinsim::StepInfo more = s->step(1);
+            const int iterations = last_step_.iterations + more.iterations;
+            const int cuts = last_step_.line_search_cuts + more.line_search_cuts;
+            last_step_ = more;
+            last_step_.iterations = iterations;
+            last_step_.line_search_cuts = cuts;
+        }
+    }
     const uint64_t t1 = Time::get_singleton()->get_ticks_usec();
     last_step_ms_ = static_cast<double>(t1 - t0) / 1000.0;
-    if (last_step_.iterations > 0) {  // only re-upload when something moved
+    const std::vector<skinsim::SutureBreak> breaks = s->take_suture_breaks();
+    // A mesh that suits the new shape better replaces the simulation object.
+    const bool adapted = sheet_->adapt();
+    if (adapted) {
+        mesh_changed();
+        last_step_.converged = false;  // still to settle on the new mesh
+    }
+    if (last_step_.iterations > 0 || adapted) {  // only re-upload when something moved
         update_render_mesh();
         last_mesh_ms_ = static_cast<double>(Time::get_singleton()->get_ticks_usec() - t1) / 1000.0;
     } else {
         last_mesh_ms_ = 0.0;
     }
-    for (const skinsim::SutureBreak& b : s->take_suture_breaks())
+    for (const skinsim::SutureBreak& b : breaks)
         emit_signal("suture_snapped", b.id, to_global(to_godot(b.a)), to_global(to_godot(b.b)), b.tension, b.thread);
     const uint64_t t2 = Time::get_singleton()->get_ticks_usec();
     update_threads(p_delta);
@@ -985,6 +1012,28 @@ double SkinSheet::stress_range() const {
     return kpa / 1000.0;  // solver stresses are in MPa
 }
 
+// The value that fraction q of the skin's area stays below. By area, not by
+// vertex count: the mesh is finest exactly where the stress is highest, so
+// counting vertices would let a few square millimetres outvote the rest.
+double SkinSheet::area_percentile(const Eigen::VectorXd& p_values, double p_q) const {
+    const int n = std::min(static_cast<int>(p_values.size()), mesh_.vertex_count());
+    std::vector<std::pair<double, double>> items(n);  // (value, area)
+    for (int i = 0; i < n; ++i) items[i] = {p_values[i], 0.0};
+    double total = 0.0;
+    for (const skinsim::Triangle& t : mesh_.triangles) {
+        const double a = std::abs(skinsim::signed_area(mesh_.rest_positions.col(t[0]), mesh_.rest_positions.col(t[1]),
+                                                       mesh_.rest_positions.col(t[2])));
+        total += a;
+        for (int v : t)
+            if (v < n) items[v].second += a / 3.0;
+    }
+    std::sort(items.begin(), items.end());
+    double sum = 0.0;
+    for (const auto& [value, area] : items)
+        if ((sum += area) >= p_q * total) return value;
+    return items.empty() ? 0.0 : items.back().first;
+}
+
 // The automatic scale: a round number (1, 2, 5 x 10^k kPa) just above the
 // 92nd percentile of the stress magnitude over the skin, so a few extreme
 // spots (suture holes, flap corners) do not wash everything else out. It
@@ -992,11 +1041,8 @@ double SkinSheet::stress_range() const {
 // colours do not flicker while the skin settles.
 void SkinSheet::update_auto_range(const Eigen::VectorXd& p_values) {
     if (!heatmap_auto_range_ || !stress_map() || p_values.size() == 0) return;
-    std::vector<double> mag(p_values.size());
-    for (Eigen::Index i = 0; i < p_values.size(); ++i) mag[i] = std::abs(p_values[i]) * 1000.0;  // kPa
-    const size_t k = static_cast<size_t>(0.92 * (mag.size() - 1));
-    std::nth_element(mag.begin(), mag.begin() + k, mag.end());
-    const double level = std::max(mag[k], 5.0);  // floor: noise on intact skin stays pale
+    // In kPa; the floor keeps the noise on intact skin pale.
+    const double level = std::max(1000.0 * area_percentile(p_values.cwiseAbs(), 0.92), 5.0);
     const double decade = std::pow(10.0, std::floor(std::log10(level)));
     double nice = 10.0 * decade;
     for (double m : {1.0, 2.0, 5.0})
@@ -1095,15 +1141,8 @@ Dictionary SkinSheet::get_closure_metrics() const {
     }
     d["open_area_mm2"] = std::max(0.0, open);
     d["defect_area_mm2"] = std::max(0.0, defect);
-    auto percentile = [](Eigen::VectorXd v, double q) {
-        if (v.size() == 0) return 0.0;
-        std::vector<double> w(v.data(), v.data() + v.size());
-        const size_t k = static_cast<size_t>(q * static_cast<double>(w.size() - 1));
-        std::nth_element(w.begin(), w.begin() + static_cast<long>(k), w.end());
-        return w[k];
-    };
     const Eigen::VectorXd added = s->vertex_field(skinsim::Field::MaxPrincipalStress, true);
-    d["peak_tension_kpa"] = 1000.0 * percentile(added, 0.98);
+    d["peak_tension_kpa"] = 1000.0 * area_percentile(added, 0.98);
     // The closure's load on the skin as a whole: the added tension averaged
     // over the sheet (vertices weighted by their area), where it is pulled.
     // Unlike a peak, hardly affected by the stress round each needle hole.
@@ -1121,7 +1160,7 @@ Dictionary SkinSheet::get_closure_metrics() const {
     const Eigen::VectorXd excess = s->vertex_field(skinsim::Field::ExcessSkin);
     // Dog-ears are areas; a few single nodes bunched at a suture's bite are
     // not: the 99th percentile ignores them, the maximum doesn't.
-    d["max_excess"] = percentile(excess, 0.99);
+    d["max_excess"] = area_percentile(excess, 0.99);
     d["peak_excess"] = excess.size() > 0 ? excess.maxCoeff() : 0.0;
     return d;
 }
@@ -1835,12 +1874,17 @@ void SkinSheet::rebuild(bool p_keep_cuts) {
     emit_signal("mesh_rebuilt");
 }
 
-void SkinSheet::topology_changed() {
+// New triangles under the same incisions: refresh what is derived from them.
+void SkinSheet::mesh_changed() {
     mesh_ = sheet_->mesh();
-    stroke_triangles_.clear();  // new triangles: sample them again
+    stroke_triangles_.clear();  // sample the new triangles again
     edges_ = skinsim::unique_edges(mesh_);
-    push_params();  // a cut creates a new Simulation; it copies params, but be explicit
     update_lip_data();
+}
+
+void SkinSheet::topology_changed() {
+    mesh_changed();
+    push_params();  // a cut creates a new Simulation; it copies params, but be explicit
     topology_time_s_ = static_cast<double>(Time::get_singleton()->get_ticks_msec()) / 1000.0;
     update_render_mesh();
     emit_signal("cuts_changed");

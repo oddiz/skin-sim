@@ -40,8 +40,8 @@
     }
   },
   "reference": {
-    "tension_kpa": 2.18,
-    "max_excess": 0.26
+    "tension_kpa": 2.06,
+    "max_excess": 0.21
   },
   "tips": {
     "lesion": "The defect is the margin circle: keep the whole lesion with 3 mm all round inside it.",
