@@ -133,8 +133,19 @@ std::unique_ptr<Simulation> Sheet::moved_to(TriMesh mesh, bool exact) const {
     return sim;
 }
 
+void Sheet::swap_simulation(std::unique_ptr<Simulation> sim) {
+    if (glide_.active) {
+        glide_.shown = transfer(sim_->mesh(), glide_.shown, sim->mesh());
+        glide_.target = transfer(sim_->mesh(), glide_.target, sim->mesh());
+        sim->show(glide_.shown);
+    } else {
+        glide_.shown = sim->dofs();
+    }
+    sim_ = std::move(sim);  // the old one is deleted here
+}
+
 void Sheet::remesh(CutGraph cuts) {
-    sim_ = moved_to(mesh_sheet(geometry_, cuts, excised_, sizing_), /*exact=*/false);  // the old one is deleted here
+    swap_simulation(moved_to(mesh_sheet(geometry_, cuts, excised_, sizing_), /*exact=*/false));
     cuts_ = std::move(cuts);
     mesh_sizing_ = mesh_sizing(geometry_, cuts_, sizing_);
     apply_undermining();    // new nodes: evaluate the painted areas on them
@@ -175,7 +186,9 @@ bool Sheet::adapt() {
     if (adapt_passes_ >= 2 * kMaxAdaptPasses) return false;
     adapt_wait_ = kAdaptInterval;
 
-    SizeField wanted = deformation_sizing(geometry_, mesh(), sim_->positions(), adapt_.strain_error);
+    SizeField wanted = deformation_sizing(
+        geometry_, mesh(), Eigen::Map<const Eigen::Matrix2Xd>(sim_->dofs().data(), 2, mesh().vertex_count()),
+        adapt_.strain_error);
     for (int k = 0; k < 20 && wanted.predicted_vertices() > adapt_.max_vertices; ++k)
         wanted.scale(std::sqrt(std::max(1.05, wanted.predicted_vertices() / adapt_.max_vertices)));
     SizeField all = mesh_sizing(geometry_, cuts_, wanted);
@@ -190,11 +203,16 @@ bool Sheet::adapt() {
         adapt_done_ = rest;
         return false;
     }
-    sim_ = std::move(sim);
+    // The equilibrium on this mesh is already the right shape but for details:
+    // no need to wait for the next one before heading there.
+    if (rest && glide_.active) glide_.target = sim_->dofs();
+    swap_simulation(std::move(sim));
     sizing_ = std::move(wanted);
     mesh_sizing_ = std::move(all);
     apply_undermining();
     adapt_revision_ = sim_->input_revision();  // re-meshing is not a new problem
+    glide_.revision = adapt_revision_;
+    glide_.new_mesh = true;
     ++adapt_passes_;
     return true;
 }
@@ -205,6 +223,65 @@ bool Sheet::settle(int max_steps) {
         if (!adapt() && rest) return true;
     }
     return false;
+}
+
+// ---------------------------------------------------------------------------
+// What is shown
+// ---------------------------------------------------------------------------
+
+namespace {
+constexpr double kGlideTime = 0.1;        // s, to cover 63% of the way to the target
+constexpr double kGlideTimeHand = 0.04;   // the same while the hand moves the skin: it must feel direct
+constexpr double kGlideHalving = 0.1;     // s, in which the glide time halves once the target is live
+constexpr double kHandIdle = 0.15;        // s without input: the hand is still
+constexpr double kMaxHold = 1.5;          // s the solver may work out of sight, per glide
+constexpr double kGlideDone = 0.02;       // mm, less than a pixel
+}  // namespace
+
+bool Sheet::present(double dt) {
+    dt = std::isfinite(dt) ? std::clamp(dt, 0.0, 0.1) : 0.0;
+    Glide& g = glide_;
+    g.since_input += dt;
+    if (sim_->input_revision() != g.revision) {
+        g.revision = sim_->input_revision();
+        g.since_input = 0.0;
+    }
+    const bool rest = sim_->at_rest(), hand = g.since_input < kHandIdle;
+    if (rest) g.new_mesh = false;
+    const bool trials = !rest && (sim_->sorting_lips() || (g.new_mesh && !hand));
+    if (!g.active) {
+        if (!trials || g.shown.size() != sim_->dofs().size()) {
+            g.shown = sim_->dofs();
+            return false;
+        }
+        g.active = true;
+        g.held = g.following = 0.0;
+        g.target = g.shown;
+    }
+    // Lifted skin travels straight to its suture: follow it. The rest of the
+    // sorting out is hidden: keep heading for the last good shape. A moving
+    // hand always gets an answer, and so does a solve that takes very long.
+    const bool lifted = sim_->lifted();
+    const bool hold = trials && !lifted && !hand && g.held < kMaxHold;
+    if (hold) {
+        g.held += dt;
+        g.following = 0.0;
+    } else {
+        g.target = sim_->dofs();
+        if (!lifted) g.following += dt;
+    }
+    // Exponential approach: fast at first, gently into place. The halving
+    // makes sure that it also catches up with a target that keeps moving.
+    const double tau = (hand && !lifted ? kGlideTimeHand : kGlideTime) * std::exp2(-g.following / kGlideHalving);
+    g.shown += (1.0 - std::exp(-dt / std::max(tau, 1e-6))) * (g.target - g.shown);
+    if (!hold && !lifted && (g.target - g.shown).lpNorm<Eigen::Infinity>() < kGlideDone) {
+        g.active = false;
+        g.shown = sim_->dofs();
+        sim_->show({});
+        return false;
+    }
+    sim_->show(g.shown);
+    return true;
 }
 
 // ---------------------------------------------------------------------------

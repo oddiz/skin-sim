@@ -385,17 +385,32 @@ void Simulation::apply_pins() {
     for (int v : boundary_nodes_) {
         fixed_[2 * v] = fixed_[2 * v + 1] = 1;
         x_.segment<2>(2 * v) = rest_.segment<2>(2 * v);  // pinned nodes sit at rest
+        if (solved_.size() > 0) solved_.segment<2>(2 * v) = rest_.segment<2>(2 * v);
     }
 }
 
 void Simulation::set_dofs(const Eigen::VectorXd& x) {
-    if (x.size() == x_.size()) x_ = x;
+    if (x.size() == x_.size()) {
+        x_ = x;
+        solved_.resize(0);
+    }
     apply_pins();
     wake();
 }
 
+void Simulation::show(const Eigen::VectorXd& shape) {
+    if (shape.size() == x_.size()) {
+        if (solved_.size() == 0) solved_ = x_;
+        x_ = shape;
+    } else if (solved_.size() > 0) {
+        x_ = solved_;
+        solved_.resize(0);
+    }
+}
+
 void Simulation::reset() {
     x_ = rest_;
+    solved_.resize(0);
     grabs_.clear();
     wake();
 }
@@ -487,7 +502,7 @@ bool Simulation::grab(int id, const Eigen::Vector2d& point) {
     if (!build_patch(g)) return false;
     // The patch centre may differ slightly from the clicked point; keep that
     // offset so the skin doesn't jump when grabbed.
-    const Eigen::Vector2d centre = grab_point(g, x_);
+    const Eigen::Vector2d centre = grab_point(g, dofs());
     g.offset = centre - point;
     g.target = centre;
     grabs_[id] = std::move(g);
@@ -521,7 +536,7 @@ std::vector<GrabInfo> Simulation::grab_info() const {
         info.id = id;
         info.point = grab_point(g, x_);
         info.target = g.target;
-        info.force = grab_force(info.point - g.target).norm();
+        info.force = grab_force(grab_point(g, dofs()) - g.target).norm();
         info.force_limited = info.force >= grab_params_.max_force * (1.0 - 1e-9);
         info.radius = g.radius;
         out.push_back(info);
@@ -1009,7 +1024,10 @@ std::vector<PrincipalStress> Simulation::triangle_principal(bool relative) const
         // 3D volume ratio det(F_3D) is 1 and sigma = P F^T. With prestretch,
         // P F^T = P_e G^T F^T = P_e F_e^T. Plane stress means the third
         // (through-thickness) principal stress is 0.
-        const Eigen::Matrix2d F = deformation_gradient(e, x_);
+        // A shape shown between two solved ones may fold a triangle, which has
+        // no stress to speak of: use the solver's there.
+        Eigen::Matrix2d F = deformation_gradient(e, x_);
+        if (!(F.determinant() > 0.0)) F = deformation_gradient(e, dofs());
         out[e.triangle] = principal(element_piola(F) * F.transpose() - rest);
     }
     return out;
@@ -1266,7 +1284,7 @@ void Simulation::set_loop_length(Suture& su, double L) const {
 // never slides back, L only ever decreases.
 void Simulation::ratchet(Suture& su) {
     if (!(su.pull > 0.0)) return;
-    const double s = (strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_)).norm();
+    const double s = (strip_point(su.bite_a, dofs()) - strip_point(su.bite_b, dofs())).norm();
     const double L = std::max(0.0, s - 2.0 * su.pull / suture_params_.stiffness);
     if (L < su.rest_length) {
         su.slid += su.rest_length - L;
@@ -1302,7 +1320,7 @@ bool Simulation::make_suture_loose(int id) {
     su.locked = false;  // the first throw only
     su.pull = 0.0;
     su.slid = 0.0;
-    const double s = (strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_)).norm();
+    const double s = (strip_point(su.bite_a, dofs()) - strip_point(su.bite_b, dofs())).norm();
     set_loop_length(su, s + suture_params_.loose_slack * (su.bite_a.depth + su.bite_b.depth));
     wake();
     return true;
@@ -1444,7 +1462,9 @@ std::vector<SutureInfo> Simulation::suture_info() const {
         info.id = id;
         info.a = point_at(su.a, x_);
         info.b = point_at(su.b, x_);
-        const Eigen::Vector2d ca = strip_point(su.bite_a, x_), cb = strip_point(su.bite_b, x_);
+        // Where it is drawn: as shown. What it carries: from the solver's state.
+        const double shown = (strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_)).norm();
+        const Eigen::Vector2d ca = strip_point(su.bite_a, dofs()), cb = strip_point(su.bite_b, dofs());
         info.force = suture_force(ca - cb, su.rest_length, su.pull).norm();
         info.tightness = su.tightness;
         info.rest_length = su.rest_length;
@@ -1457,10 +1477,10 @@ std::vector<SutureInfo> Simulation::suture_info() const {
         info.pull = su.pull;
         // A thread the hand is pulling is taut, whatever length the knot
         // has taken up so far (it is drawn through as the hand pulls).
-        info.slack = su.pull > 0.0 ? 0.0 : std::max(0.0, su.rest_length - (ca - cb).norm());
+        info.slack = su.pull > 0.0 ? 0.0 : std::max(0.0, su.rest_length - shown);
         info.slid = su.slid;
         if (valid(su.bite_a.edge) && valid(su.bite_b.edge))
-            info.lip_gap = (point_at(su.bite_a.edge, x_) - point_at(su.bite_b.edge, x_)).norm();
+            info.lip_gap = (point_at(su.bite_a.edge, dofs()) - point_at(su.bite_b.edge, dofs())).norm();
 
         // Loop stress: the Cauchy stress component along the thread,
         // n^T sigma n, averaged over the elements of both bite strips with the
@@ -1477,7 +1497,7 @@ std::vector<SutureInfo> Simulation::suture_info() const {
             }
         double sum = 0.0, wsum = 0.0;
         for (const auto& [ei, w] : element_weight) {
-            const Eigen::Matrix2d F = deformation_gradient(elements_[ei], x_);
+            const Eigen::Matrix2d F = deformation_gradient(elements_[ei], dofs());
             const Eigen::Matrix2d sigma = element_piola(F) * F.transpose();
             sum += w * nrm.dot(sigma * nrm);
             wsum += w;
@@ -1605,6 +1625,7 @@ void Simulation::adopt_sutures(const Simulation& other) {
     wake();
     // Lifted skin stays lifted, a tangle being freed stays so.
     lips_ = other.lips_;
+    sorting_lips_ = other.sorting_lips_;
     pairs_valid_ = false;
     free_attempts_ = other.free_attempts_;
     free_iterations_ = other.free_iterations_;
@@ -1913,6 +1934,7 @@ bool Simulation::tunnels(const Eigen::VectorXd& from, const Eigen::VectorXd& to)
 
 void Simulation::set_lips(Lips mode) {
     lips_ = mode;
+    sorting_lips_ = true;  // until the skin is at rest
     pairs_valid_ = false;  // contact_pairs() depends on the mode
     free_iterations_ = 0;
     free_overlap_ = kInf;
@@ -1924,7 +1946,7 @@ void Simulation::set_lips(Lips mode) {
 
 void Simulation::lift_if_far(const Suture& s) {
     if (!contact_params_.enabled || !s.locked) return;
-    const double gap = (strip_point(s.bite_a, x_) - strip_point(s.bite_b, x_)).norm();
+    const double gap = (strip_point(s.bite_a, dofs()) - strip_point(s.bite_b, dofs())).norm();
     if (gap - s.rest_length > kLiftDistance) set_lips(Lips::Lifted);
 }
 
@@ -2032,6 +2054,17 @@ SparseMatrix with_ties(const SparseMatrix& A, const std::vector<Eigen::Triplet<d
 }  // namespace
 
 StepInfo Simulation::step(int max_iterations) {
+    if (solved_.size() == 0) return solve(max_iterations);
+    // Another shape is being shown: put it aside while the solver works on its own.
+    x_.swap(solved_);
+    Eigen::VectorXd shown;
+    shown.swap(solved_);
+    const StepInfo info = solve(max_iterations);
+    show(shown);
+    return info;
+}
+
+StepInfo Simulation::solve(int max_iterations) {
     if (converged_) {
         StepInfo idle = last_info_;
         idle.iterations = 0;
@@ -2303,6 +2336,7 @@ StepInfo Simulation::step(int max_iterations) {
     // At equilibrium, a suture pulled beyond its thread's strength snaps;
     // the sheet then has to settle again.
     if (converged_ && info.converged && snap_overloaded_suture()) info.converged = false;
+    if (converged_ && info.converged) sorting_lips_ = false;
     last_info_ = info;
     return info;
 }

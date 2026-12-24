@@ -93,6 +93,19 @@ public:
     // max_steps is reached. Returns whether it came to rest.
     bool settle(int max_steps = 500);
 
+    // --- what is shown ---
+    // Call once per displayed frame, after step() and adapt(); dt = seconds
+    // since the last frame. Newton's iterations are trials on the way to the
+    // equilibrium, not a movement of the skin. Mostly they head straight for it
+    // and are shown as they come. But after a suture is tied the lips are laid
+    // down and pushed apart, and the mesh is changed under the skin: drawn as
+    // they come, those trials make the flap quiver. Then the solver works out
+    // of sight, and the shape shown (Simulation::positions()) glides to where
+    // it ends. At rest both are the same, exactly. Without calls to present()
+    // (tests, scripts) the solver's shape is shown.
+    // Returns true while the shape shown is still on its way.
+    bool present(double dt);
+
     // --- excision ---
     // Remove the piece of skin under `point` (current, deformed positions),
     // which incisions must have cut free all round.
@@ -176,6 +189,7 @@ private:
     };
     static double stamp_weight(const Stamp& s, const Eigen::Vector2d& rest_point);
     void apply_undermining();  // recompute the per-node values for the current mesh
+    void swap_simulation(std::unique_ptr<Simulation> sim);  // keeps the glide going
     void remesh(CutGraph cuts);  // with the current excisions and sizing
     // The simulation on a new mesh, with everything carried over. Null if
     // `exact` and the deformation could not be carried over as it is.
@@ -193,6 +207,17 @@ private:
     int adapt_passes_ = 0;   // re-meshes since the problem last changed
     int adapt_wait_ = 0;     // steps to go before looking again
     bool adapt_done_ = false;
+    struct Glide {                // see present()
+        bool active = false;
+        bool new_mesh = false;    // adapt() changed the mesh; not at rest since
+        Eigen::VectorXd shown;    // the shape last shown
+        Eigen::VectorXd target;   // where it is heading
+        std::uint64_t revision = 0;    // input_revision() last seen
+        double since_input = 1e9;      // s, since that changed
+        double held = 0.0;             // s, the target has been held in this glide
+        double following = 0.0;        // s, since the target last was
+    };
+    Glide glide_;
     std::vector<std::vector<Stamp>> undermine_strokes_;
     std::vector<Eigen::Vector2d> excised_;  // a rest point inside each removed piece
     std::vector<Lesion> lesions_;
