@@ -43,6 +43,10 @@ struct CutOptions {
     // Target distance between consecutive points along a cut, mm. The mesher
     // places mesh vertices exactly at these points.
     double spacing = 1.25;
+    // The smallest feature a stroke may have, mm: shorter strokes are taps, and
+    // the graph stays within 0.15 of it of the drawn line. Finer than `spacing`,
+    // so precision does not cost mesh points on straight runs. At most `spacing`.
+    double detail = 1.25;
     // A new point closer than this to an existing cut point/segment is merged
     // into it. Interior points use `snap`, the two ends of a stroke use the
     // larger `endpoint_snap`: starting a cut on another one should "click" on.
@@ -70,6 +74,10 @@ Polyline simplify(const Polyline& path, double tolerance);
 // closest point a + t (b - a).
 double point_segment_distance(const Eigen::Vector2d& p, const Eigen::Vector2d& a, const Eigen::Vector2d& b,
                               double* t = nullptr);
+
+// Smallest distance between segments a-b and c-d (0 if they cross).
+double segment_segment_distance(const Eigen::Vector2d& a, const Eigen::Vector2d& b, const Eigen::Vector2d& c,
+                                const Eigen::Vector2d& d);
 
 // Check the PSLG rules (for tests and as a safety net before meshing): finite
 // points inside `bounds`, valid distinct indices, no duplicate segments, no two

@@ -120,6 +120,10 @@ public:
     double get_contact_stiffness() const { return contact_params_.stiffness; }
 
     // --- Solver ---
+    // Solver time per frame, ms (at least one iteration). 0: no limit, so that a
+    // run does not depend on the computer's speed (reference values).
+    void set_solver_budget_ms(double p_ms) { solver_budget_ms_ = p_ms > 0.0 ? p_ms : 0.0; }
+    double get_solver_budget_ms() const { return solver_budget_ms_; }
     void set_iterations_per_frame(int p_iterations);
     int get_iterations_per_frame() const { return iterations_per_frame_; }
 
@@ -382,6 +386,7 @@ protected:
 
 private:
     void rebuild(bool p_keep_cuts);  // new mesh + new simulation
+    void mesh_changed();
     void topology_changed();         // after a cut: refresh caches, redraw, notify
     void push_params();              // hand params_/grab_params_ to the running simulation
     void update_render_mesh();       // copy current positions into the ArrayMesh
@@ -401,6 +406,7 @@ private:
     bool stress_map() const;
     skinsim::Field heat_field() const;
     void update_skin_material();
+    double area_percentile(const Eigen::VectorXd& p_values, double p_q) const;
     void update_auto_range(const Eigen::VectorXd& p_values);
     // The sheet's current simulation. Cutting replaces it, so never keep this
     // pointer across a cut: call sim() again.
@@ -429,6 +435,7 @@ private:
     void update_threads(double p_dt);
     skinsim::ContactParams contact_params_;
     int iterations_per_frame_ = 5;
+    double solver_budget_ms_ = 12.0;
     bool show_wireframe_ = false;  // on: the triangles over the skin (W)
     Color skin_color_ = Color(0.85, 0.64, 0.53);
     int heatmap_ = 0;

@@ -29,12 +29,12 @@
     "draw": {
       "kind": "flap",
       "type": 1,
-      "direction_deg": 180
+      "direction_deg": 225
     }
   },
   "reference": {
-    "tension_kpa": 5.8,
-    "max_excess": 0.12
+    "tension_kpa": 6.29,
+    "max_excess": 0.11
   },
   "tips": {
     "lesion": "The margin circle must lie inside the defect all round.",

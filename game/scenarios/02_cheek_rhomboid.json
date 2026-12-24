@@ -33,8 +33,8 @@
     }
   },
   "reference": {
-    "tension_kpa": 4.76,
-    "max_excess": 0.27
+    "tension_kpa": 4.28,
+    "max_excess": 0.17
   },
   "tips": {
     "lesion": "Design the rhombus around the margin circle, not the lesion.",

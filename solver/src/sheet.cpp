@@ -13,8 +13,9 @@ Sheet::Sheet(const SheetGeometry& geometry, CutGraph cuts) : geometry_(sanitized
     const Eigen::Vector2d slack = Eigen::Vector2d::Constant(1e-6 * geometry_.element_size);
     bounds.extend(bounds.min() - slack);
     bounds.extend(bounds.max() + slack);
-    if (!is_valid(cuts_, bounds, 0.01 * geometry_.cut_spacing())) cuts_ = CutGraph{};
+    if (!is_valid(cuts_, bounds, 0.01 * geometry_.cut_detail())) cuts_ = CutGraph{};
     sim_ = std::make_unique<Simulation>(mesh_sheet(geometry_, cuts_));
+    mesh_sizing_ = mesh_sizing(geometry_, cuts_, sizing_);
 }
 
 std::vector<Polyline> Sheet::current_to_rest(const Polyline& path) const {
@@ -24,12 +25,12 @@ std::vector<Polyline> Sheet::current_to_rest(const Polyline& path) const {
     // affine (linear elements), so this inverse map is exact.
     //
     // A straight stroke on deformed skin is generally curved at rest, so the
-    // stroke is first sampled densely (half the cut spacing) and each sample
+    // stroke is first sampled densely (half the cut detail) and each sample
     // mapped separately.
     const TriMesh& m = sim_->mesh();
     const Eigen::Matrix2Xd current = sim_->positions();
     const TriangleLocator locator(current, m.triangles);
-    const double step = 0.5 * geometry_.cut_spacing();
+    const double step = 0.5 * geometry_.cut_detail();
 
     std::vector<Polyline> pieces(1);
     auto add_sample = [&](const Eigen::Vector2d& p) {
@@ -105,12 +106,13 @@ void Sheet::clear_cuts() {
     if (!cuts_.empty()) remesh(CutGraph{});
 }
 
-void Sheet::remesh(CutGraph cuts) {
-    auto sim = std::make_unique<Simulation>(mesh_sheet(geometry_, cuts, excised_));
+std::unique_ptr<Simulation> Sheet::moved_to(TriMesh mesh, bool exact) const {
+    auto sim = std::make_unique<Simulation>(std::move(mesh));
     sim->set_params(sim_->params());
     sim->set_grab_params(sim_->grab_params());
     sim->set_suture_params(sim_->suture_params());
     sim->set_contact_params(sim_->contact_params());
+    sim->set_rest_tolerance(sim_->rest_tolerance());
 
     // Carry the deformation over. In extreme states the interpolated
     // positions could turn a new triangle inside out (infinite energy, which
@@ -122,14 +124,87 @@ void Sheet::remesh(CutGraph cuts) {
     for (double a = 1.0; a > 1e-3 && !valid; a *= 0.5) {
         sim->set_dofs(rest + a * (moved - rest));
         valid = std::isfinite(sim->energy(sim->dofs()));
+        if (exact && !valid) return nullptr;
     }
     if (!valid) sim->set_dofs(rest);
 
     sim->adopt_grabs(*sim_);
     sim->adopt_sutures(*sim_);  // sutures stay at the same points of the tissue
-    sim_ = std::move(sim);  // the old simulation is deleted here
+    return sim;
+}
+
+void Sheet::remesh(CutGraph cuts) {
+    sim_ = moved_to(mesh_sheet(geometry_, cuts, excised_, sizing_), /*exact=*/false);  // the old one is deleted here
     cuts_ = std::move(cuts);
+    mesh_sizing_ = mesh_sizing(geometry_, cuts_, sizing_);
     apply_undermining();    // new nodes: evaluate the painted areas on them
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive mesh
+// ---------------------------------------------------------------------------
+
+namespace {
+// Hysteresis: the estimate is noisy, and a mesh that changed at every wobble
+// would never let the skin come to rest.
+constexpr double kRefineRatio = 1.4;     // refine where the mesh is this much too coarse
+constexpr double kRefineRatioMoving = 2.5;  // the same, before it has come to rest (a passing shape)
+constexpr double kCoarsenRatio = 0.85;   // coarsen when this fraction of the vertices would do
+constexpr int kMaxAdaptPasses = 4;       // on the way to one equilibrium, and again once there
+constexpr int kAdaptInterval = 20;       // steps between looks while the skin moves
+}  // namespace
+
+void Sheet::set_adapt_params(const AdaptParams& params) {
+    adapt_ = params;
+    adapt_.strain_error = std::isfinite(params.strain_error) ? std::clamp(params.strain_error, 1e-4, 10.0) : 0.1;
+    adapt_.max_vertices = std::isfinite(params.max_vertices) ? std::clamp(params.max_vertices, 100.0, 1e6) : 8000.0;
+    adapt_done_ = false;
+    adapt_passes_ = 0;
+}
+
+bool Sheet::adapt() {
+    if (!adapt_.enabled) return false;
+    const bool rest = sim_->at_rest();
+    if (sim_->input_revision() != adapt_revision_) {
+        adapt_revision_ = sim_->input_revision();
+        adapt_passes_ = 0;
+        adapt_done_ = false;
+    }
+    if (adapt_wait_ > 0) --adapt_wait_;
+    if (adapt_done_ || (!rest && (adapt_wait_ > 0 || adapt_passes_ >= kMaxAdaptPasses))) return false;
+    if (adapt_passes_ >= 2 * kMaxAdaptPasses) return false;
+    adapt_wait_ = kAdaptInterval;
+
+    SizeField wanted = deformation_sizing(geometry_, mesh(), sim_->positions(), adapt_.strain_error);
+    for (int k = 0; k < 20 && wanted.predicted_vertices() > adapt_.max_vertices; ++k)
+        wanted.scale(std::sqrt(std::max(1.05, wanted.predicted_vertices() / adapt_.max_vertices)));
+    SizeField all = mesh_sizing(geometry_, cuts_, wanted);
+    const bool finer = mesh_sizing_.max_ratio_over(all) > (rest ? kRefineRatio : kRefineRatioMoving);
+    const bool coarser = rest && all.predicted_vertices() < kCoarsenRatio * mesh_sizing_.predicted_vertices();
+    if (!finer && !coarser) {
+        adapt_done_ = rest;  // nothing to do until something changes
+        return false;
+    }
+    std::unique_ptr<Simulation> sim = moved_to(mesh_sheet(geometry_, cuts_, excised_, wanted), /*exact=*/true);
+    if (!sim) {
+        adapt_done_ = rest;
+        return false;
+    }
+    sim_ = std::move(sim);
+    sizing_ = std::move(wanted);
+    mesh_sizing_ = std::move(all);
+    apply_undermining();
+    adapt_revision_ = sim_->input_revision();  // re-meshing is not a new problem
+    ++adapt_passes_;
+    return true;
+}
+
+bool Sheet::settle(int max_steps) {
+    for (int i = 0; i < max_steps; ++i) {
+        const bool rest = sim_->step(5).converged;
+        if (!adapt() && rest) return true;
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------

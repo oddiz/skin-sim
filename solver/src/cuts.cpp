@@ -56,8 +56,8 @@ std::vector<Polyline> clip_to_box(const Polyline& path, const Eigen::AlignedBox2
 
 // Simplify, then subdivide every remaining straight run into equal steps of
 // at most `spacing`. Corners survive because simplification keeps them.
-Polyline resample(const Polyline& piece, double spacing) {
-    const Polyline key = simplify(piece, 0.15 * spacing);
+Polyline resample(const Polyline& piece, double spacing, double detail) {
+    const Polyline key = simplify(piece, 0.15 * detail);
     Polyline out;
     out.push_back(key.front());
     for (size_t i = 0; i + 1 < key.size(); ++i) {
@@ -90,6 +90,13 @@ public:
 
     int added() const { return added_; }
 
+    // Would a stroke starting at p click onto an existing incision?
+    bool joins(const Eigen::Vector2d& p) const {
+        for (const Edge& e : g_.segments)
+            if (point_segment_distance(p, g_.points[e[0]], g_.points[e[1]]) < o_.endpoint_snap) return true;
+        return false;
+    }
+
     void insert(const Polyline& stroke) {
         const int first = insert_point(stroke.front(), o_.endpoint_snap, /*old_only=*/true);
         int prev = first;
@@ -102,6 +109,8 @@ public:
             } else {
                 const double r = last && o_.snap_end ? o_.endpoint_snap : o_.snap;
                 cur = insert_point(stroke[i], r, /*old_only=*/last);
+                // A short last piece must not click back onto its own start.
+                if (last && cur == first) cur = insert_point(stroke[i], o_.snap, /*old_only=*/false);
             }
             add_segment(prev, cur);
             prev = cur;
@@ -228,6 +237,15 @@ double point_segment_distance(const Eigen::Vector2d& p, const Eigen::Vector2d& a
     return (a + t * ab - p).norm();
 }
 
+double segment_segment_distance(const Eigen::Vector2d& a, const Eigen::Vector2d& b, const Eigen::Vector2d& c,
+                                const Eigen::Vector2d& d) {
+    const double c1 = cross(b - a, c - a), c2 = cross(b - a, d - a);
+    const double c3 = cross(d - c, a - c), c4 = cross(d - c, b - c);
+    if (c1 * c2 < 0.0 && c3 * c4 < 0.0) return 0.0;
+    return std::min({point_segment_distance(a, c, d), point_segment_distance(b, c, d), point_segment_distance(c, a, b),
+                     point_segment_distance(d, a, b)});
+}
+
 Polyline simplify(const Polyline& path, double tolerance) {
     if (path.size() <= 2) return path;
     std::vector<char> keep(path.size(), 0);
@@ -260,7 +278,8 @@ Polyline simplify(const Polyline& path, double tolerance) {
 int add_cut(CutGraph& graph, const Polyline& path, const CutOptions& options) {
     CutOptions o = options;
     if (!(o.spacing > 0.0) || !std::isfinite(o.spacing)) return 0;
-    o.snap = std::clamp(o.snap, 0.05 * o.spacing, 0.9 * o.spacing);
+    if (!(o.detail > 0.0) || o.detail > o.spacing) o.detail = o.spacing;
+    o.snap = std::clamp(o.snap, 0.05 * o.detail, 0.9 * o.detail);
     o.endpoint_snap = std::max(o.endpoint_snap, o.snap);
 
     // Non-finite points (NaN from a bad touch conversion) split the stroke.
@@ -273,26 +292,37 @@ int add_cut(CutGraph& graph, const Polyline& path, const CutOptions& options) {
         }
     }
 
-    // Work on a copy: the original graph changes only if the result is valid.
-    CutGraph g = graph;
-    int added = 0;
-    for (const Polyline& r : raw) {
-        for (const Polyline& piece : clip_to_box(r, o.bounds)) {
-            if (length(piece) < o.spacing) continue;  // a tap, not a cut
-            StrokeInserter inserter(g, o);
-            inserter.insert(resample(piece, o.spacing));
-            added += inserter.added();
-        }
-    }
-    if (added == 0) return 0;
     // The bounds check allows for rounding at the clip boundary.
     Eigen::AlignedBox2d bounds = o.bounds;
     const Eigen::Vector2d slack = Eigen::Vector2d::Constant(1e-6 * o.spacing);
     bounds.extend(o.bounds.min() - slack);
     bounds.extend(o.bounds.max() + slack);
-    if (!is_valid(g, bounds, 0.02 * o.spacing)) return 0;  // pathological stroke: reject it whole
-    graph = std::move(g);
-    return added;
+    // In a dense tangle of incisions a stroke can, by bad luck, pass so close
+    // to an existing crossing that no clean graph results. Rather than lose the
+    // stroke, try again shifted by a few hundredths of a mm.
+    constexpr int kAttempts = 4;
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+        const Eigen::Vector2d shift = 0.07 * attempt * o.detail * Eigen::Vector2d(0.8, attempt % 2 ? 0.6 : -0.6);
+        // Work on a copy: the original graph changes only if the result is valid.
+        CutGraph g = graph;
+        int added = 0;
+        for (Polyline r : raw) {
+            for (Eigen::Vector2d& p : r) p += shift;
+            for (const Polyline& piece : clip_to_box(r, o.bounds)) {
+                StrokeInserter inserter(g, o);
+                // Too short to be more than a tap; an extension of an existing
+                // incision (the end of a live one, say) may be shorter.
+                if (length(piece) < (inserter.joins(piece.front()) ? 0.5 : 1.0) * o.detail) continue;
+                inserter.insert(resample(piece, o.spacing, o.detail));
+                added += inserter.added();
+            }
+        }
+        if (added == 0) return 0;
+        if (!is_valid(g, bounds, 0.02 * o.detail)) continue;
+        graph = std::move(g);
+        return added;
+    }
+    return 0;  // pathological stroke: reject it whole
 }
 
 bool is_valid(const CutGraph& graph, const Eigen::AlignedBox2d& bounds, double min_distance) {
@@ -321,6 +351,10 @@ bool is_valid(const CutGraph& graph, const Eigen::AlignedBox2d& bounds, double m
             const Edge& f = graph.segments[s2];
             if (f[0] == e[0] || f[0] == e[1] || f[1] == e[0] || f[1] == e[1]) continue;
             const Eigen::Vector2d c = graph.points[f[0]], d = graph.points[f[1]];
+            // Bounding boxes apart: no crossing. Also decides pieces of one
+            // straight line, whose cross products below are pure rounding noise.
+            if ((a.cwiseMax(b).array() < c.cwiseMin(d).array()).any() || (c.cwiseMax(d).array() < a.cwiseMin(b).array()).any())
+                continue;
             const double d1 = cross(b - a, c - a), d2 = cross(b - a, d - a);
             const double d3 = cross(d - c, a - c), d4 = cross(d - c, b - c);
             if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)))

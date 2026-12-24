@@ -36,7 +36,7 @@ The model (membrane, materials, tethering, prestress) is summarised in README â†
   iterations per frame so dragging feels live. Stable at extreme slider values: the skin
   stiffens, the solve never explodes. Tissue parameters live in one struct that may change
   between frames; the solver relaxes to the new equilibrium. Grabs are area-weighted,
-  force-capped (Huber) and solved via the Woodbury identity, never a dense block.
+  force-capped (Huber) and solved as two extra unknowns each, never a dense block.
   Units: mm, kPa, N.
 - **Stored numbers are append-only**: `FlapType` (`solver/include/skinsim/flaps.hpp`),
   `Main.Tool` (`--tool`), `Main.FingerMode` (saved input preferences) and lesion

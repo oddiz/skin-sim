@@ -95,7 +95,7 @@ TEST_CASE("a straight incision splits the mesh along it") {
     CHECK(all_ccw(m));
     CHECK(total_area(m) == doctest::Approx(6000.0).epsilon(1e-12));
     CHECK(euler(m) == 0);  // the slit is a hole
-    CHECK(m.cut_edges.size() == 48);  // each cut segment has two lips
+    CHECK(m.cut_edges.size() >= 2 * 24);  // each cut segment has two lips (finer still at the tips)
     // The tips stay single vertices; every point in between has two copies.
     CHECK(copies_at(m, V(-15, 0)) == 1);
     CHECK(copies_at(m, V(15, 0)) == 1);
@@ -242,7 +242,7 @@ TEST_CASE("a live incision made in pieces is one continuous cut and one undo ste
 }
 
 TEST_CASE("short live pieces (end snap off) join into one incision") {
-    Sheet s(kGeometry);  // element 2.5 mm: cut spacing 1.25, end snap 2 mm
+    Sheet s(kGeometry);  // element 2.5 mm: cut spacing 0.625, end snap 1 mm
     int pieces = 0;
     for (double x = -10.0; x < 10.0; x += 1.5) {  // 1.5 mm pieces, shorter than the end snap
         const bool last = x + 1.5 >= 10.0;
@@ -262,7 +262,56 @@ TEST_CASE("short live pieces (end snap off) join into one incision") {
     CHECK(ends == 2);
     double length = 0.0;
     for (const Edge& e : s.cuts().segments) length += (s.cuts().points[e[1]] - s.cuts().points[e[0]]).norm();
-    CHECK(length == doctest::Approx(19.5).epsilon(0.05));
+    CHECK(length == doctest::Approx(21.0).epsilon(0.001));  // 14 pieces of 1.5 mm, nothing lost
+}
+
+TEST_CASE("live pieces on stretched skin are not lost") {
+    // The app sends a piece once the blade has gone ~1 mm on screen. On
+    // stretched skin that is less tissue, down to about half.
+    Sheet s(kGeometry);
+    TissueParams p;
+    p.pin_boundary = false;
+    s.simulation().set_params(p);
+    s.simulation().set_dofs(1.6 * s.simulation().dofs());
+    for (int k = 0; k < 16; ++k) {
+        CAPTURE(k);
+        // (every re-mesh keeps the uniform stretch: the solver is not stepped)
+        CHECK(s.cut({V(-8.0 + k, 1.0), V(-7.0 + k, 1.0)}, /*snap_end=*/k == 15) > 0);
+    }
+    double length = 0.0;
+    for (const Edge& e : s.cuts().segments) length += (s.cuts().points[e[1]] - s.cuts().points[e[0]]).norm();
+    CHECK(length == doctest::Approx(16.0 / 1.6).epsilon(0.001));
+}
+
+TEST_CASE("long straight strokes across other incisions are never refused") {
+    // Segments of one straight line are collinear up to rounding, which must
+    // not read as "crossing each other".
+    std::mt19937 rng(3);
+    std::uniform_real_distribution<double> u(-25.0, 25.0);
+    const CutOptions o = kGeometry.cut_options();
+    CutGraph g;
+    int refused = 0;
+    for (int k = 0; k < 1000; ++k) {
+        if (k % 8 == 0) g = CutGraph{};
+        const V a(u(rng), u(rng)), b(u(rng), u(rng));
+        if ((a - b).norm() > 4.0 && add_cut(g, {a, b}, o) == 0) ++refused;
+    }
+    CHECK(refused == 0);
+}
+
+TEST_CASE("an incision follows the drawn line closely") {
+    // A hand-drawn S: every point of it must end up within 0.1 mm of the cut.
+    CutGraph g;
+    Polyline stroke;
+    for (int i = 0; i <= 200; ++i) stroke.push_back(V(-20.0 + 0.2 * i, 5.0 * std::sin(0.25 * i * 0.2)));
+    REQUIRE(add_cut(g, stroke, kGeometry.cut_options()) > 0);
+    double worst = 0.0;
+    for (const V& p : stroke) {
+        double d = 1e300;
+        for (const Edge& e : g.segments) d = std::min(d, point_segment_distance(p, g.points[e[0]], g.points[e[1]]));
+        worst = std::max(worst, d);
+    }
+    CHECK(worst < 0.1);
 }
 
 TEST_CASE("random strokes always give a valid mesh and a solvable simulation") {

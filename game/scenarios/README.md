@@ -23,6 +23,6 @@ Teaching cases, one JSON file each, loaded in file-name order. Opened with the
 | `margin_mm` | Target excision margin. |
 | `approach` | `text`, and `draw`: `{"kind": "ellipse", "along": "rstl", "ratio", "tip_deg", "undermine_mm"}` or `{"kind": "flap", "type": FlapType, "direction_deg"}` (harvest direction, degrees, x axis = 0, counter-clockwise). |
 | `params` | Tissue overrides; the cases use `pin_boundary: false` (the patch's edges free, held only by tethering: a finite patch with pinned edges is far stiffer than a body). |
-| `reference` | `tension_kpa` (added tension averaged over the sheet) and `max_excess` (99th percentile): the suggested approach carried out by `--probe-scenario <n>` (ellipses fully closed; flaps: key sutures only). |
+| `reference` | `tension_kpa` (added tension averaged over the sheet) and `max_excess` (the value 99% of the area stays below): the suggested approach carried out by `--probe-scenario <n>` (ellipses fully closed; flaps: key sutures only). |
 | `tension_factors` | [green, amber] multiples of the reference tension (default [1.1, 1.5]). Dog-ears: green up to the reference + 0.05, amber + 0.15. |
 | `tips` | One teaching line per criterion (`lesion`, `closed`, `tension`, `dog_ears`, `sutures`), shown when it is missed. |

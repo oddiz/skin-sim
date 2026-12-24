@@ -188,7 +188,7 @@ func score(main: Node) -> Dictionary:
 	if defect <= 0.0:
 		add.call("closed", "Wound closed", 2, "no wound yet")
 	else:
-		var g := 0 if open <= maxf(CLOSED_GREEN_MM2, 0.03 * defect) else (1 if open <= 0.15 * defect else 2)
+		var g := 0 if open <= maxf(CLOSED_GREEN_MM2, 0.05 * defect) else (1 if open <= 0.15 * defect else 2)
 		add.call("closed", "Wound closed", g, "%.0f mm² still open (of %.0f)" % [open, defect])
 
 	var t: float = m.get("mean_tension_kpa", 0.0)
@@ -245,6 +245,8 @@ static func _settle(main: Node, max_frames := 900) -> void:
 func probe(main: Node) -> void:
 	var sheet: SkinSheet = main.sheet
 	var could_snap := sheet.sutures_can_snap
+	var budget := sheet.solver_budget_ms
+	sheet.solver_budget_ms = 0.0  # the same result on every computer
 	var draw: Dictionary = data.get("approach", {}).get("draw", {})
 	if draw.get("kind", "") == "flap":
 		var best := {}
@@ -328,3 +330,4 @@ func probe(main: Node) -> void:
 	print("PROBE %s: score %d stars: %s" % [title(), r.stars,
 		", ".join(r.items.map(func(i): return "%s %s (%s)" % [i.key, ["green", "amber", "red"][i.grade], i.value]))])
 	sheet.sutures_can_snap = could_snap
+	sheet.solver_budget_ms = budget
