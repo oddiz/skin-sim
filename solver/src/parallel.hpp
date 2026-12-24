@@ -67,10 +67,10 @@ public:
 
     // Run body over [0, n) and return when all of it is done. Small loops
     // run on the calling thread: waking workers costs ~10-50 microseconds.
-    void run(int n, const Body& body) {
+    // `min_per_thread`: items worth waking a thread for (1: each is a big job).
+    void run(int n, const Body& body, int min_per_thread = 64) {
 #ifdef SKINSIM_THREADS
-        constexpr int kMinPerThread = 64;
-        if (threads_.empty() || n < 2 * kMinPerThread) {
+        if (threads_.empty() || n < 2 * min_per_thread) {
             body(0, n);
             return;
         }
@@ -81,7 +81,7 @@ public:
             n_ = n;
             // A few chunks per thread, so a thread that finishes early (or
             // was descheduled by the OS) does not leave the others waiting.
-            chunk_ = std::max(kMinPerThread / 4, n / (4 * workers));
+            chunk_ = std::max({1, min_per_thread / 4, n / (4 * workers)});
             next_.store(0);
             busy_ = static_cast<int>(threads_.size());
             ++generation_;
@@ -92,6 +92,7 @@ public:
         done_.wait(lock, [this] { return busy_ == 0; });
         job_ = nullptr;
 #else
+        (void)min_per_thread;
         body(0, n);
 #endif
     }

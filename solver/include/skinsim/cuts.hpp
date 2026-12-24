@@ -43,6 +43,10 @@ struct CutOptions {
     // Target distance between consecutive points along a cut, mm. The mesher
     // places mesh vertices exactly at these points.
     double spacing = 1.25;
+    // The smallest feature a stroke may have, mm: shorter strokes are taps, and
+    // the graph stays within 0.15 of it of the drawn line. Finer than `spacing`,
+    // so precision does not cost mesh points on straight runs. At most `spacing`.
+    double detail = 1.25;
     // A new point closer than this to an existing cut point/segment is merged
     // into it. Interior points use `snap`, the two ends of a stroke use the
     // larger `endpoint_snap`: starting a cut on another one should "click" on.

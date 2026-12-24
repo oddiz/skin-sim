@@ -26,9 +26,9 @@ constexpr real_t kWireLift = 0.05f;  // mm
 // Markings and lesion outlines are sampled this densely (mm) along the skin,
 // so they bend with it (see solver/src/marks.cpp).
 constexpr double kMarkStepMm = 0.5;
-// While a finger holds the skin, the solver gets this long per frame
-// (microseconds), so the hand keeps getting an answer on a fine mesh too.
-constexpr uint64_t kDragBudgetUs = 25000;
+// At rest = no node feels more than this fraction of a typical force: a
+// movement far below a screen pixel, reached many iterations sooner.
+constexpr double kRestTolerance = 1e-5;
 // Incision lips are drawn a little higher still, so they sit on top of the wireframe.
 constexpr real_t kLipLift = 0.1f;  // mm
 // The wound bed (the tissue under the skin, seen when a wound opens) lies
@@ -221,6 +221,8 @@ void SkinSheet::_bind_methods() {
     ClassDB::bind_method(D_METHOD("get_render_version"), &SkinSheet::get_render_version);
     ClassDB::bind_method(D_METHOD("get_tension_lines", "spacing_mm"), &SkinSheet::get_tension_lines);
     ClassDB::bind_method(D_METHOD("sample_heatmap", "world_point"), &SkinSheet::sample_heatmap);
+    ClassDB::bind_method(D_METHOD("set_solver_budget_ms", "ms"), &SkinSheet::set_solver_budget_ms);
+    ClassDB::bind_method(D_METHOD("get_solver_budget_ms"), &SkinSheet::get_solver_budget_ms);
     ClassDB::bind_method(D_METHOD("set_iterations_per_frame", "n"), &SkinSheet::set_iterations_per_frame);
     ClassDB::bind_method(D_METHOD("get_iterations_per_frame"), &SkinSheet::get_iterations_per_frame);
     ClassDB::bind_method(D_METHOD("set_show_wireframe", "show"), &SkinSheet::set_show_wireframe);
@@ -385,6 +387,8 @@ void SkinSheet::_bind_methods() {
     ADD_GROUP("Solver", "");
     ADD_PROPERTY(PropertyInfo(Variant::INT, "iterations_per_frame", PROPERTY_HINT_RANGE, "1,50,1"),
                  "set_iterations_per_frame", "get_iterations_per_frame");
+    ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "solver_budget_ms", PROPERTY_HINT_RANGE, "0,100,1"),
+                 "set_solver_budget_ms", "get_solver_budget_ms");
 
     ADD_GROUP("Display", "");
     ADD_PROPERTY(PropertyInfo(Variant::BOOL, "show_wireframe"), "set_show_wireframe", "get_show_wireframe");
@@ -430,23 +434,21 @@ void SkinSheet::_process(double p_delta) {
     // Measure solver time so the HUD can show whether we fit in the frame budget
     // (16.7 ms at 60 frames per second, shared with rendering).
     const uint64_t t0 = Time::get_singleton()->get_ticks_usec();
-    if (s->grab_count() == 0) {
-        last_step_ = s->step(iterations_per_frame_);
-    } else {
-        // A moving finger asks for a new equilibrium every frame, so finishing
-        // each one only makes the skin lag behind it. Spend a fixed time, at
-        // least one iteration, and carry on from there in the next frame. Where
-        // the skin comes to rest does not depend on it.
-        last_step_ = s->step(1);
-        while (!last_step_.converged && last_step_.iterations < iterations_per_frame_ &&
-               Time::get_singleton()->get_ticks_usec() - t0 < kDragBudgetUs) {
-            const skinsim::StepInfo more = s->step(1);
-            const int iterations = last_step_.iterations + more.iterations;
-            const int cuts = last_step_.line_search_cuts + more.line_search_cuts;
-            last_step_ = more;
-            last_step_.iterations = iterations;
-            last_step_.line_search_cuts = cuts;
-        }
+    // Finishing the solve within one frame would freeze the picture whenever
+    // much changes at once (a suture tied, a flap raised). Instead spend a fixed
+    // time, at least one iteration, and carry on in the next frame: the skin
+    // glides into place. Where it comes to rest does not depend on it.
+    const uint64_t budget = static_cast<uint64_t>(1000.0 * solver_budget_ms_);
+    last_step_ = s->step(budget > 0 ? 1 : iterations_per_frame_);
+    while (budget > 0 && !last_step_.converged && last_step_.iterations < iterations_per_frame_) {
+        const uint64_t spent = Time::get_singleton()->get_ticks_usec() - t0;
+        if (spent + spent / std::max(1, last_step_.iterations) > budget) break;  // no time for one more
+        const skinsim::StepInfo more = s->step(1);
+        const int iterations = last_step_.iterations + more.iterations;
+        const int cuts = last_step_.line_search_cuts + more.line_search_cuts;
+        last_step_ = more;
+        last_step_.iterations = iterations;
+        last_step_.line_search_cuts = cuts;
     }
     const uint64_t t1 = Time::get_singleton()->get_ticks_usec();
     last_step_ms_ = static_cast<double>(t1 - t0) / 1000.0;
@@ -1292,6 +1294,7 @@ void SkinSheet::push_params() {
     s->set_grab_params(grab_params_);
     s->set_suture_params(suture_params_);
     s->set_contact_params(contact_params_);
+    s->set_rest_tolerance(kRestTolerance);
 }
 
 // ---------------------------------------------------------------------------

@@ -22,7 +22,7 @@ namespace skinsim {
 struct SheetGeometry;
 
 // The coarse size can be halved this many times: 2.5 mm -> 0.31 mm.
-inline constexpr int kMaxSizeLevel = 3;
+inline constexpr int kMaxSizeLevel = 2;
 
 class SizeField {
 public:

@@ -90,16 +90,16 @@ TEST_CASE("uncut sheet: CDT mesh is valid, covers the rectangle and has good tri
 TEST_CASE("a straight incision splits the mesh along it") {
     Sheet s(kGeometry);
     const int added = s.cut_rest({V(-15, 0), V(15, 0)});
-    CHECK(added == 48);  // 30 mm at 0.625 mm spacing
+    CHECK(added == 24);  // 30 mm at 1.25 mm spacing
     const TriMesh& m = s.mesh();
     CHECK(all_ccw(m));
     CHECK(total_area(m) == doctest::Approx(6000.0).epsilon(1e-12));
     CHECK(euler(m) == 0);  // the slit is a hole
-    CHECK(m.cut_edges.size() >= 2 * 48);  // each cut segment has two lips (finer still at the tips)
+    CHECK(m.cut_edges.size() >= 2 * 24);  // each cut segment has two lips (finer still at the tips)
     // The tips stay single vertices; every point in between has two copies.
     CHECK(copies_at(m, V(-15, 0)) == 1);
     CHECK(copies_at(m, V(15, 0)) == 1);
-    for (double x = -14.375; x < 14.5; x += 0.625) CHECK(copies_at(m, V(x, 0)) == 2);
+    for (double x = -13.75; x < 14.0; x += 1.25) CHECK(copies_at(m, V(x, 0)) == 2);
     MESSAGE("cut: worst angle " << worst_angle(m) << " deg");
     CHECK(worst_angle(m) > 20.0);
 }

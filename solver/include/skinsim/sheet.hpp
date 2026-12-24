@@ -44,10 +44,10 @@ struct AdaptParams {
     // Error allowed in a triangle's strain, as estimated (0.1 = 10% strain,
     // which leaves displacements and stresses at fixed points within about 1-7%
     // of a mesh several times finer).
-    double strain_error = 0.1;
+    double strain_error = 0.15;
     // Refinement is relaxed evenly to keep about this many vertices. The
     // incisions' own resolution is always kept.
-    double max_vertices = 8000;
+    double max_vertices = 2000;
 };
 
 class Sheet {

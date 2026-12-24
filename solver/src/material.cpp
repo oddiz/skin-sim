@@ -152,6 +152,10 @@ Mat4 fibre_stiffness(const Eigen::Matrix2d& F, const Fibres& f) {
 }
 
 Mat4 project_psd(const Mat4& K) {
+    // Most elements need no projection. A Cholesky factorisation that goes
+    // through proves it at a tenth of the cost of the eigenvalues.
+    const Eigen::LLT<Mat4> llt(K);
+    if (llt.info() == Eigen::Success) return K;
     Eigen::SelfAdjointEigenSolver<Mat4> eig(K);
     const Vec4 clipped = eig.eigenvalues().cwiseMax(0.0);
     return eig.eigenvectors() * clipped.asDiagonal() * eig.eigenvectors().transpose();

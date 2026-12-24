@@ -39,10 +39,11 @@ struct SheetGeometry {
     double height = 60.0;        // mm
     double element_size = 2.5;   // mm, triangle edge length where nothing asks for finer
 
-    // Points along an incision are at most this far apart (mm). It also sets
-    // how closely a cut follows the drawn line (cut_options), so it is small
-    // compared with what a hand can place: ~0.6 mm at the default size.
-    double cut_spacing() const { return 0.25 * element_size; }
+    // Points along an incision are at most this far apart (mm).
+    double cut_spacing() const { return 0.5 * element_size; }
+    // How precisely a cut follows the drawn line (CutOptions::detail): small
+    // compared with what a hand can place, ~0.6 mm at the default size.
+    double cut_detail() const { return 0.25 * element_size; }
     // The smallest elements (the coarse size halved kMaxSizeLevel times), at incision tips and where the strain changes fastest.
     double finest_size() const { return element_size / (1 << kMaxSizeLevel); }
     // Incisions stay at least one element away from the outer border. The

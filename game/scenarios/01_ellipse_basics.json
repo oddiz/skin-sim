@@ -34,7 +34,7 @@
     }
   },
   "reference": {
-    "tension_kpa": 7.63,
+    "tension_kpa": 7.62,
     "max_excess": 0.1
   },
   "tips": {

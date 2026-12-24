@@ -1,17 +1,20 @@
 #include "skinsim/simulation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <iterator>
 #include <limits>
+#include <map>
 #include <set>
 
 #include <Eigen/LU>  // provides Matrix::inverse(); Eigen/Core only declares it
-#include <Eigen/SparseCholesky>
 
 #include "skinsim/contact.hpp"
 #include "skinsim/cuts.hpp"  // point_segment_distance
 #include "skinsim/material.hpp"
 #include "skinsim/mesh.hpp"
+#include "block_ldlt.hpp"
 #include "parallel.hpp"
 
 namespace skinsim {
@@ -32,7 +35,6 @@ constexpr double kMaxEdgeChange = 0.7;    // max change of an edge per iteration
 constexpr double kArmijo = 1e-4;          // required fraction of predicted energy decrease
 constexpr int kMaxLineSearchCuts = 30;    // 2^-30: the step is effectively zero by then
 constexpr int kStallIterations = 60;      // without the residual falling by a tenth: stalled
-constexpr double kRelativeTolerance = 1e-8;
 // Below this relative size, energy differences are dominated by rounding (see step()).
 constexpr double kEnergyRoundoff = 1e-12;
 
@@ -626,27 +628,13 @@ struct Simulation::SolverCache::Impl {
         return *pool_;
     }
 
-    Eigen::SimplicialLDLT<SparseMatrix> ldlt;
-    bool analysed = false;
-    std::vector<SparseMatrix::StorageIndex> outer, inner;  // pattern the ordering was computed for
-
-    // Factorise A, reusing the symbolic step when A's pattern is unchanged.
-    // False if the factorisation failed.
-    bool factorize(const SparseMatrix& A) {
-        const auto n_outer = static_cast<size_t>(A.outerSize()) + 1;
-        const auto nnz = static_cast<size_t>(A.nonZeros());
-        const bool same = analysed && outer.size() == n_outer && inner.size() == nnz &&
-                          std::equal(outer.begin(), outer.end(), A.outerIndexPtr(), A.outerIndexPtr() + n_outer) &&
-                          std::equal(inner.begin(), inner.end(), A.innerIndexPtr(), A.innerIndexPtr() + nnz);
-        if (!same) {
-            ldlt.analyzePattern(A);
-            outer.assign(A.outerIndexPtr(), A.outerIndexPtr() + n_outer);
-            inner.assign(A.innerIndexPtr(), A.innerIndexPtr() + nnz);
-            analysed = true;
-        }
-        ldlt.factorize(A);
-        return ldlt.info() == Eigen::Success;
-    }
+    BlockLdlt ldlt;
+    // Contacts come and go every iteration; a new matrix pattern each time
+    // would mean ordering the matrix anew. Entries once in contact stay in the
+    // pattern (as zeros) until there are far more of them than in use.
+    std::vector<std::pair<int, int>> contact_slots;  // sorted
+    std::map<int, std::array<int, 2>> lip_neighbours;  // before and after along the lip
+    int exact_wait = 0;  // iterations to go before the exact stiffness is tried again
 };
 
 Simulation::SolverCache::SolverCache() : impl(std::make_unique<Impl>()) {}
@@ -798,7 +786,7 @@ void Simulation::coupling_triplets(const Eigen::VectorXd& x, bool project_psd, b
         if (!include_springs) break;
         // p = sum w_a x_a, so d2psi/dx_a dx_b = w_a w_b * (2x2 spring stiffness).
         // Note this couples *every pair* of patch nodes: a dense block. step()
-        // therefore never assembles it and uses the Woodbury identity instead.
+        // therefore never assembles it; see with_ties() for what it does instead.
         const Eigen::Matrix2d Kg = grab_stiffness(grab_point(gr, x) - gr.target);
         for (size_t na = 0; na < gr.nodes.size(); ++na)
             for (size_t nb = 0; nb < gr.nodes.size(); ++nb)
@@ -812,7 +800,7 @@ void Simulation::coupling_triplets(const Eigen::VectorXd& x, bool project_psd, b
         // r = sum c_i x_i, so d2E/dx_i dx_j = c_i c_j K (K = 2x2 thread
         // stiffness). Like a grab this couples every pair of nodes of both
         // strips (a hundred and more on a fine mesh), so step() leaves it to
-        // the Woodbury identity too.
+        // with_ties() too.
         std::vector<int> nodes;
         std::vector<double> c;
         suture_terms(su, nodes, c);
@@ -886,6 +874,12 @@ SparseMatrix Simulation::constrained_hessian(const Eigen::VectorXd& x, bool proj
         }
         c.diagonal_slots.resize(n);
         for (int i = 0; i < n; ++i) c.diagonal_slots[i] = slot(i, i);
+        c.lip_neighbours.clear();
+        for (const LipSegment& s : lip_segments_) {
+            c.lip_neighbours.try_emplace(s.u, std::array<int, 2>{s.u, s.u}).first->second[1] = s.v;
+            c.lip_neighbours.try_emplace(s.v, std::array<int, 2>{s.v, s.v}).first->second[0] = s.u;
+        }
+        c.contact_slots.clear();
         c.fixed = fixed_;
         c.pattern_ready = true;
     }
@@ -917,6 +911,34 @@ SparseMatrix Simulation::constrained_hessian(const Eigen::VectorXd& x, bool proj
     trip.erase(std::remove_if(trip.begin(), trip.end(),
                               [this](const Eigen::Triplet<double>& t) { return fixed_[t.row()] || fixed_[t.col()]; }),
                trip.end());
+    std::vector<std::pair<int, int>> used;
+    for (const auto& t : trip) used.emplace_back(t.col(), t.row());
+    std::sort(used.begin(), used.end());
+    used.erase(std::unique(used.begin(), used.end()), used.end());
+    if (!std::includes(c.contact_slots.begin(), c.contact_slots.end(), used.begin(), used.end())) {
+        // Lips slide: make room for contact with the neighbouring nodes too.
+        std::set<std::pair<int, int>> nodes;
+        for (const auto& [col, row] : used) nodes.emplace(col / 2, row / 2);
+        auto around = [&](int v) {
+            std::array<int, 3> r{v, v, v};
+            const auto it = c.lip_neighbours.find(v);
+            if (it != c.lip_neighbours.end()) r = {v, it->second[0], it->second[1]};
+            return r;
+        };
+        for (const auto& [a, b] : std::vector<std::pair<int, int>>(nodes.begin(), nodes.end()))
+            for (int p : around(a))
+                for (int q : around(b)) nodes.emplace(p, q), nodes.emplace(q, p);
+        used.clear();
+        for (const auto& [a, b] : nodes)
+            for (int i = 0; i < 2; ++i)
+                for (int k = 0; k < 2; ++k)
+                    if (!fixed_[2 * a + i] && !fixed_[2 * b + k]) used.emplace_back(2 * a + i, 2 * b + k);
+        std::sort(used.begin(), used.end());
+        std::vector<std::pair<int, int>> all;
+        std::set_union(used.begin(), used.end(), c.contact_slots.begin(), c.contact_slots.end(), std::back_inserter(all));
+        c.contact_slots = all.size() > 4 * used.size() + 2000 ? used : all;
+    }
+    for (const auto& [col, row] : c.contact_slots) trip.emplace_back(row, col, 0.0);
     if (!trip.empty()) {
         SparseMatrix extra(n, n);
         extra.setFromTriplets(trip.begin(), trip.end());
@@ -939,7 +961,7 @@ double Simulation::residual_tolerance() const {
     const double L = mean_edge_;
     const double scale = (params_.shear_modulus + params_.fibre_stiffness) * params_.thickness * L +
                          params_.tether_stiffness * L * L * L;
-    return kRelativeTolerance * scale;
+    return rest_tolerance_ * scale;
 }
 
 double Simulation::min_area_ratio() const {
@@ -1967,6 +1989,48 @@ ContactInfo Simulation::contact_info() const {
 // Newton's method
 // ---------------------------------------------------------------------------
 
+namespace {
+
+// Square root of a symmetric positive semi-definite 2x2 matrix.
+Eigen::Matrix2d sqrt_psd(const Eigen::Matrix2d& K) {
+    const double s = std::sqrt(std::max(0.0, K.determinant()));
+    const double t = std::sqrt(std::max(0.0, K.trace() + 2.0 * s));
+    if (!(t > 0.0)) return Eigen::Matrix2d::Zero();
+    return (K + s * Eigen::Matrix2d::Identity()) / t;
+}
+
+// [A V; V^T -I], its lower triangle only below A. V has m columns.
+SparseMatrix with_ties(const SparseMatrix& A, const std::vector<Eigen::Triplet<double>>& ties, int m) {
+    if (m == 0) return A;
+    const int n = static_cast<int>(A.cols());
+    SparseMatrix V(m, n);  // transposed: row = extra unknown
+    std::vector<Eigen::Triplet<double>> t;
+    t.reserve(ties.size());
+    for (const auto& e : ties) t.emplace_back(e.col(), e.row(), e.value());
+    V.setFromTriplets(t.begin(), t.end());
+    SparseMatrix M(n + m, n + m);
+    M.resizeNonZeros(A.nonZeros() + V.nonZeros() + m);
+    int k = 0;
+    int* outer = M.outerIndexPtr();
+    auto put = [&](int row, double value) {
+        M.innerIndexPtr()[k] = row;
+        M.valuePtr()[k++] = value;
+    };
+    for (int j = 0; j < n; ++j) {
+        outer[j] = k;
+        for (SparseMatrix::InnerIterator e(A, j); e; ++e) put(static_cast<int>(e.row()), e.value());
+        for (SparseMatrix::InnerIterator e(V, j); e; ++e) put(n + static_cast<int>(e.row()), e.value());
+    }
+    for (int j = n; j < n + m; ++j) {
+        outer[j] = k;
+        put(j, -1.0);
+    }
+    outer[n + m] = k;
+    return M;
+}
+
+}  // namespace
+
 StepInfo Simulation::step(int max_iterations) {
     if (converged_) {
         StepInfo idle = last_info_;
@@ -1977,7 +2041,7 @@ StepInfo Simulation::step(int max_iterations) {
 
     StepInfo info;
     // Lifted skin only needs to be roughly in place before it is laid down.
-    const double tol = residual_tolerance() * (lips_ == Lips::Lifted ? 1e4 : 1.0);
+    const double tol = residual_tolerance() * (lips_ == Lips::Lifted ? std::max(1.0, 1e-4 / rest_tolerance_) : 1.0);
     const double max_step = kMaxStepFraction * max_edge_;
 
     auto free_gradient = [this](const Eigen::VectorXd& x) {
@@ -2003,17 +2067,16 @@ StepInfo Simulation::step(int max_iterations) {
         //    Usually it is, even when a few compressed elements are individually
         //    unstable, because tethers, pins and neighbours stabilise them.
         //
-        //    The grabs add a low-rank term: H = A + U C U^T, where A is the sparse
-        //    skin + tether stiffness, U (n x 2m) holds each grab's patch weights
-        //    (one column for x, one for y) and C (2m x 2m) the finger springs.
-        //    Assembling U C U^T would couple every pair of patch nodes (a dense
-        //    block), so instead we factorize only A and apply the Woodbury
-        //    (push-through) identity:
-        //      (A + U C U^T)^-1 r = z - Y C (I + U^T Y C)^-1 U^T z,
-        //      with z = A^-1 r and Y = A^-1 U.
-        //    That costs 2m extra sparse solves and one tiny dense 2m x 2m solve.
-        //    Because A is positive definite and U C U^T is positive semi-definite
-        //    (the finger springs are convex), checking A alone is enough.
+        //    Grabs and sutures tie every pair of nodes of their patches together,
+        //    H = A + sum U K U^T (U: patch weights, K: the 2x2 spring), which
+        //    would be dense blocks. Each instead gets two extra unknowns, with
+        //    V = U K^(1/2):
+        //      [ A    V ] [d]   [-g]
+        //      [ V^T -I ] [y] = [ 0]
+        //    The second row says y = V^T d, so the first is (A + V V^T) d = -g:
+        //    the same step, but sparse. This matrix has one negative pivot per
+        //    extra unknown, and no other exactly when H, springs included, is
+        //    positive definite (Haynsworth's inertia additivity).
         const bool freeing = lips_ == Lips::Freeing;
         Eigen::VectorXd push;  // the overlap's share of the gradient
         if (freeing) {
@@ -2024,55 +2087,49 @@ StepInfo Simulation::step(int max_iterations) {
             free_overlap_ = overlap;
             push += g;
         }
-        //    Sutures are the same kind of term (the gap between two weighted
-        //    patches, a convex 2x2 spring), so they are handled the same way.
-        const int m = static_cast<int>(grabs_.size() + sutures_.size());
-        Eigen::MatrixXd U = Eigen::MatrixXd::Zero(x_.size(), 2 * m);
-        Eigen::MatrixXd C = Eigen::MatrixXd::Zero(2 * m, 2 * m);
+        const int m = 2 * static_cast<int>(grabs_.size() + sutures_.size());
+        std::vector<Eigen::Triplet<double>> ties;  // V, by columns
         {
-            int j = 0;
-            for (const auto& [id, gr] : grabs_) {
-                for (size_t a = 0; a < gr.nodes.size(); ++a)
-                    for (int i = 0; i < 2; ++i) {
-                        const int dof = 2 * gr.nodes[a] + i;
-                        if (!fixed_[dof]) U(dof, 2 * j + i) = gr.weights[a];  // pinned dofs can't move
-                    }
-                C.block<2, 2>(2 * j, 2 * j) = grab_stiffness(grab_point(gr, x_) - gr.target);
-                ++j;
-            }
+            int col = 0;
+            auto tie = [&](const std::vector<int>& nodes, const std::vector<double>& weights, const Eigen::Matrix2d& K) {
+                const Eigen::Matrix2d root = sqrt_psd(K);
+                for (size_t a = 0; a < nodes.size(); ++a)
+                    for (int i = 0; i < 2; ++i)
+                        for (int j = 0; j < 2; ++j) {
+                            const int dof = 2 * nodes[a] + i;
+                            if (!fixed_[dof]) ties.emplace_back(dof, col + j, weights[a] * root(i, j));
+                        }
+                col += 2;
+            };
+            for (const auto& [id, gr] : grabs_) tie(gr.nodes, gr.weights, grab_stiffness(grab_point(gr, x_) - gr.target));
             for (const auto& [id, su] : sutures_) {
                 std::vector<int> nodes;
                 std::vector<double> c;
                 suture_terms(su, nodes, c);
-                for (size_t a = 0; a < nodes.size(); ++a)
-                    for (int i = 0; i < 2; ++i)
-                        if (!fixed_[2 * nodes[a] + i]) U(2 * nodes[a] + i, 2 * j + i) += c[a];
-                C.block<2, 2>(2 * j, 2 * j) = suture_stiffness(
-                    strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_), su.rest_length, su.pull);
-                ++j;
+                tie(nodes, c, suture_stiffness(strip_point(su.bite_a, x_) - strip_point(su.bite_b, x_), su.rest_length, su.pull));
             }
         }
 
-        // The factorisation lives in cache_, so its symbolic step (ordering)
-        // is reused while the sparsity pattern stays the same.
         SolverCache::Impl& cache = cache_.get();
-        const Eigen::SimplicialLDLT<SparseMatrix>& ldlt = cache.ldlt;
         Eigen::VectorXd d;
         auto try_solve = [&](const SparseMatrix& A) {
-            if (!cache.factorize(A) || !(ldlt.vectorD().minCoeff() > 0.0)) return false;
-            const Eigen::VectorXd z = ldlt.solve(-g);
-            if (m == 0) {
-                d = z;
-            } else {
-                const Eigen::MatrixXd Y = ldlt.solve(U);  // solves for all 2m columns at once
-                const Eigen::MatrixXd S = Eigen::MatrixXd::Identity(2 * m, 2 * m) + U.transpose() * Y * C;
-                d = z - Y * (C * S.partialPivLu().solve(U.transpose() * z));
-            }
+            if (!cache.ldlt.factorize(with_ties(A, ties, m), cache.pool()) || cache.ldlt.negative_pivots() != m) return false;
+            Eigen::VectorXd rhs = Eigen::VectorXd::Zero(x_.size() + m);
+            rhs.head(x_.size()) = -g;
+            d = cache.ldlt.solve(rhs).head(x_.size());
             return d.allFinite();
         };
 
-        SparseMatrix H = constrained_hessian(x_, /*project_psd=*/false);
-        bool solved = try_solve(H);
+        // Where it just failed it will most likely fail again: save the attempt.
+        SparseMatrix H;
+        bool solved = false;
+        if (cache.exact_wait > 0) {
+            --cache.exact_wait;
+        } else {
+            H = constrained_hessian(x_, /*project_psd=*/false);
+            solved = try_solve(H);
+            if (!solved) cache.exact_wait = 2;
+        }
         if (!solved) {
             // Not positive definite: fall back to per-element PSD projection,
             // which is always safe but converges only linearly.

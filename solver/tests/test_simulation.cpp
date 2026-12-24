@@ -278,7 +278,7 @@ TEST_CASE("grab patch: weights sum to one and the skin doesn't jump when grabbed
     CHECK(info.iterations == 0);
 }
 
-TEST_CASE("Woodbury grab solve keeps Newton's quadratic convergence") {
+TEST_CASE("the low-rank grab solve keeps Newton's quadratic convergence") {
     // Small pull (no step clamping, no force cap) with a large patch: if the
     // low-rank grab correction in step() were wrong, Newton would still creep
     // towards the answer but would need many iterations instead of a few.

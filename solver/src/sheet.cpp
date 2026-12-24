@@ -13,7 +13,7 @@ Sheet::Sheet(const SheetGeometry& geometry, CutGraph cuts) : geometry_(sanitized
     const Eigen::Vector2d slack = Eigen::Vector2d::Constant(1e-6 * geometry_.element_size);
     bounds.extend(bounds.min() - slack);
     bounds.extend(bounds.max() + slack);
-    if (!is_valid(cuts_, bounds, 0.01 * geometry_.cut_spacing())) cuts_ = CutGraph{};
+    if (!is_valid(cuts_, bounds, 0.01 * geometry_.cut_detail())) cuts_ = CutGraph{};
     sim_ = std::make_unique<Simulation>(mesh_sheet(geometry_, cuts_));
     mesh_sizing_ = mesh_sizing(geometry_, cuts_, sizing_);
 }
@@ -25,12 +25,12 @@ std::vector<Polyline> Sheet::current_to_rest(const Polyline& path) const {
     // affine (linear elements), so this inverse map is exact.
     //
     // A straight stroke on deformed skin is generally curved at rest, so the
-    // stroke is first sampled densely (half the cut spacing) and each sample
+    // stroke is first sampled densely (half the cut detail) and each sample
     // mapped separately.
     const TriMesh& m = sim_->mesh();
     const Eigen::Matrix2Xd current = sim_->positions();
     const TriangleLocator locator(current, m.triangles);
-    const double step = 0.5 * geometry_.cut_spacing();
+    const double step = 0.5 * geometry_.cut_detail();
 
     std::vector<Polyline> pieces(1);
     auto add_sample = [&](const Eigen::Vector2d& p) {
@@ -112,6 +112,7 @@ std::unique_ptr<Simulation> Sheet::moved_to(TriMesh mesh, bool exact) const {
     sim->set_grab_params(sim_->grab_params());
     sim->set_suture_params(sim_->suture_params());
     sim->set_contact_params(sim_->contact_params());
+    sim->set_rest_tolerance(sim_->rest_tolerance());
 
     // Carry the deformation over. In extreme states the interpolated
     // positions could turn a new triangle inside out (infinite energy, which
@@ -150,7 +151,7 @@ constexpr double kRefineRatio = 1.4;     // refine where the mesh is this much t
 constexpr double kRefineRatioMoving = 2.5;  // the same, before it has come to rest (a passing shape)
 constexpr double kCoarsenRatio = 0.85;   // coarsen when this fraction of the vertices would do
 constexpr int kMaxAdaptPasses = 4;       // on the way to one equilibrium, and again once there
-constexpr int kAdaptInterval = 6;        // steps between looks while the skin moves
+constexpr int kAdaptInterval = 20;       // steps between looks while the skin moves
 }  // namespace
 
 void Sheet::set_adapt_params(const AdaptParams& params) {

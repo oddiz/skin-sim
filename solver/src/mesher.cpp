@@ -241,8 +241,9 @@ CutOptions SheetGeometry::cut_options() const {
     const SheetGeometry g = sanitized(*this);
     CutOptions o;
     o.spacing = g.cut_spacing();
-    o.snap = 0.45 * o.spacing;
-    o.endpoint_snap = 1.6 * o.spacing;  // 1 mm at the default element size
+    o.detail = g.cut_detail();
+    o.snap = 0.45 * o.detail;
+    o.endpoint_snap = 1.6 * o.detail;  // 1 mm at the default element size
     o.bounds = g.cut_bounds();
     return o;
 }
@@ -451,7 +452,7 @@ TriMesh mesh_sheet(const SheetGeometry& geometry, const CutGraph& cuts_in, const
     Eigen::AlignedBox2d bounds = g.cut_bounds();
     bounds.extend(bounds.min() - Eigen::Vector2d::Constant(1e-6 * h));
     bounds.extend(bounds.max() + Eigen::Vector2d::Constant(1e-6 * h));
-    const bool cuts_ok = is_valid(cuts_in, bounds, 0.01 * g.cut_spacing());
+    const bool cuts_ok = is_valid(cuts_in, bounds, 0.01 * g.cut_detail());
     const CutGraph empty;
     const CutGraph& cuts = cuts_ok ? cuts_in : empty;
 

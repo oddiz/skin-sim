@@ -581,16 +581,24 @@ positions agree to ~1e-8 mm, the solver's own tolerance):
 
 Measured on the flap benchmark (rhomboid flap, 2.5 mm elements, 4-core
 cloud machine): 28 -> 10 ms per frame in the solver alone, 33 -> 14 ms per
-frame in the app. What is left is mostly the sparse LDL^T factorisation
-(Eigen's SimplicialLDLT, single-threaded), ~1.7 ms per Newton iteration.
+frame in the app.
 
-The adaptive mesh (see [Adaptive mesh](#adaptive-mesh)) puts accuracy before speed:
-with a flap raised it has several times as many vertices as an even 2.5 mm mesh,
-and a Newton iteration takes several times longer. While a finger holds the skin the
-solver therefore gets 25 ms per frame and carries on in the next one; where the skin
-comes to rest does not depend on that. In the `--bench-drag` run above (4-core cloud
-machine, software graphics) the app takes ~134 ms per frame, against ~68 ms with an
-even mesh.
+What keeps the solve affordable on the adaptive mesh:
+- **Factorisation.** The equations are solved by a sparse LDL^T factorisation
+  (splitting the stiffness matrix into triangular factors). `solver/src/block_ldlt.hpp`
+  does it on small dense blocks and separate parts of the sheet on separate cores.
+- **Sutures and grabs are two extra unknowns each** (their thread force), not a
+  correction worked out afterwards. That is cheaper with many sutures, and it shows
+  whether skin *with* its sutures is stable. Tissue squeezed between two bites is only
+  stable because of the suture; judged without it, the solver fell back to a cautious
+  approximation that needs hundreds of iterations per suture.
+- **A time limit per frame** (`SkinSheet.solver_budget_ms`, 12 ms, always at least one
+  iteration): a tied suture draws the skin together over a second or so instead of
+  freezing the picture. Where the skin comes to rest does not depend on it.
+
+Measured in the app with a rhomboid flap, three more incisions and 15 sutures
+(~2400 vertices, 4-core cloud machine): the solver takes ~13 ms per frame while the
+skin closes and while it is dragged, plus ~6 ms for the render mesh and re-meshing.
 
 A solve that stops making progress (the residual force not down by a tenth in
 60 iterations) is declared stalled and stops, instead of costing every frame
@@ -743,19 +751,19 @@ too stiff and cut off the peaks. So the mesh follows the deformation
 (`solver/include/skinsim/sizing.hpp`, `Sheet::adapt`):
 
 - The sheet's element size (`SkinSheet.element_size`, 2.5 mm) is the coarsest one. Triangles go down to
-  an eighth of it, halving each time, and grow gradually away from the fine spots.
+  a quarter of it, halving each time, and grow gradually away from the fine spots.
 - A triangle's error is estimated from how much its strain differs from the smoothed
-  strain of its neighbours (the Zienkiewicz-Zhu estimate). Where that exceeds 10%
+  strain of its neighbours (the Zienkiewicz-Zhu estimate). Where that exceeds 15%
   strain the skin is re-meshed finer, also while it is being pulled; where the detail
   is no longer needed it is made coarser once at rest. Along incisions the elements
-  are a quarter of the set size.
+  are half the set size; how precisely a cut follows the scalpel does not depend on that.
 - Re-meshing only changes the triangles. Skin here is elastic, without memory, so the
   equilibrium depends on the rest shape alone; positions, sutures, hooks and a held
   grab are carried over.
-- About 8000 vertices at most: beyond that the refinement is relaxed evenly.
+- About 2000 vertices at most from refinement: beyond that the refinement is relaxed evenly.
 
 Check, default skin pulled with 5 N: the peak stress beside the grab is ~200 kPa on an
-even 2.5 mm mesh, ~295 kPa on the adaptive one and ~297 kPa on a very fine one.
+even 2.5 mm mesh, ~290 kPa on the adaptive one and ~297 kPa on a very fine one.
 
 ## Tests
 

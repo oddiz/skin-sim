@@ -105,6 +105,8 @@ var _blood := 0.0
 var fx: Feedback
 var _measuring := false
 var _panels_version := -1
+var _numbers_version := -1  # the same for contact and flap read-outs
+var _numbers_ms := 0  # when those were last shown
 var _lesions: Array = []
 ## The current tool's settings (part of ui; kept as a short name).
 var panel: ContextPanel
@@ -1945,10 +1947,17 @@ func _process(delta: float) -> void:
 	var version := sheet.get_render_version()
 	if version != _panels_version:
 		_panels_version = version
-		ui.results.show_contact(sheet.get_contact_info())
 		_lesions = sheet.get_lesion_info()
 		ui.results.show_lesions(_lesions)
 		look.set_lesions(_lesions)
+	# These are numbers to read, and searching the mesh for them takes several
+	# milliseconds with a flap raised: ten times a second is enough while the
+	# skin moves, and once more when it comes to rest.
+	var now := Time.get_ticks_msec()
+	if version != _numbers_version and (s.converged or now - _numbers_ms >= 100):
+		_numbers_version = version
+		_numbers_ms = now
+		ui.results.show_contact(sheet.get_contact_info())
 		var flaps := sheet.get_flap_info()
 		ui.results.show_flaps(flaps)
 		panel.show_flap_count(flaps.size())

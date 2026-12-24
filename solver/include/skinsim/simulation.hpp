@@ -336,6 +336,11 @@ public:
     // cheaply) if the sheet is already in equilibrium and nothing changed.
     StepInfo step(int max_iterations);
     double residual_tolerance() const;
+    // The skin counts as at rest when no node feels a net force above this
+    // fraction of the problem's typical force. The default is near rounding
+    // error, for comparisons; 1e-5 is already far below what can be seen.
+    void set_rest_tolerance(double fraction) { rest_tolerance_ = std::max(fraction, 1e-10); }
+    double rest_tolerance() const { return rest_tolerance_; }
 
     // --- the underlying maths, public so tests (and later Python) can check them ---
     double energy(const Eigen::VectorXd& x) const;
@@ -343,7 +348,7 @@ public:
     // project_psd=false gives the exact Hessian (for finite-difference checks);
     // true clips each element to positive semi-definite (Newton's fallback).
     // include_springs=false leaves out the grabs and sutures, whose dense patch blocks
-    // step() handles separately (see the Woodbury identity in simulation.cpp).
+    // step() handles separately (see with_ties() in simulation.cpp).
     SparseMatrix hessian(const Eigen::VectorXd& x, bool project_psd, bool include_springs = true) const;
     // What step() factorises: hessian(x, project_psd, false) with the pinned
     // dofs' rows and columns removed and 1 on their diagonal (so their Newton
@@ -508,6 +513,7 @@ private:
         Freeing,  // overlapping skin is being pushed apart
     };
     Lips lips_ = Lips::Contact;
+    double rest_tolerance_ = 1e-8;
     int free_attempts_ = 0;       // since the last change
     int free_iterations_ = 0;     // in this attempt
     double free_pressure_ = 0.0;  // MPa

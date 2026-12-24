@@ -56,8 +56,8 @@ std::vector<Polyline> clip_to_box(const Polyline& path, const Eigen::AlignedBox2
 
 // Simplify, then subdivide every remaining straight run into equal steps of
 // at most `spacing`. Corners survive because simplification keeps them.
-Polyline resample(const Polyline& piece, double spacing) {
-    const Polyline key = simplify(piece, 0.15 * spacing);
+Polyline resample(const Polyline& piece, double spacing, double detail) {
+    const Polyline key = simplify(piece, 0.15 * detail);
     Polyline out;
     out.push_back(key.front());
     for (size_t i = 0; i + 1 < key.size(); ++i) {
@@ -278,7 +278,8 @@ Polyline simplify(const Polyline& path, double tolerance) {
 int add_cut(CutGraph& graph, const Polyline& path, const CutOptions& options) {
     CutOptions o = options;
     if (!(o.spacing > 0.0) || !std::isfinite(o.spacing)) return 0;
-    o.snap = std::clamp(o.snap, 0.05 * o.spacing, 0.9 * o.spacing);
+    if (!(o.detail > 0.0) || o.detail > o.spacing) o.detail = o.spacing;
+    o.snap = std::clamp(o.snap, 0.05 * o.detail, 0.9 * o.detail);
     o.endpoint_snap = std::max(o.endpoint_snap, o.snap);
 
     // Non-finite points (NaN from a bad touch conversion) split the stroke.
@@ -301,7 +302,7 @@ int add_cut(CutGraph& graph, const Polyline& path, const CutOptions& options) {
     // stroke, try again shifted by a few hundredths of a mm.
     constexpr int kAttempts = 4;
     for (int attempt = 0; attempt < kAttempts; ++attempt) {
-        const Eigen::Vector2d shift = 0.07 * attempt * o.spacing * Eigen::Vector2d(0.8, attempt % 2 ? 0.6 : -0.6);
+        const Eigen::Vector2d shift = 0.07 * attempt * o.detail * Eigen::Vector2d(0.8, attempt % 2 ? 0.6 : -0.6);
         // Work on a copy: the original graph changes only if the result is valid.
         CutGraph g = graph;
         int added = 0;
@@ -311,13 +312,13 @@ int add_cut(CutGraph& graph, const Polyline& path, const CutOptions& options) {
                 StrokeInserter inserter(g, o);
                 // Too short to be more than a tap; an extension of an existing
                 // incision (the end of a live one, say) may be shorter.
-                if (length(piece) < (inserter.joins(piece.front()) ? 0.5 : 1.0) * o.spacing) continue;
-                inserter.insert(resample(piece, o.spacing));
+                if (length(piece) < (inserter.joins(piece.front()) ? 0.5 : 1.0) * o.detail) continue;
+                inserter.insert(resample(piece, o.spacing, o.detail));
                 added += inserter.added();
             }
         }
         if (added == 0) return 0;
-        if (!is_valid(g, bounds, 0.02 * o.spacing)) continue;
+        if (!is_valid(g, bounds, 0.02 * o.detail)) continue;
         graph = std::move(g);
         return added;
     }
