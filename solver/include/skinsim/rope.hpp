@@ -103,7 +103,10 @@ private:
 // mechanics: the distance between the holes plus the loop's slack, split so the
 // knot sits off the incision line, towards the entry. As the thread is pulled
 // through the knot, the loop shortens and the long tail grows by the same
-// amount of thread. Once the knot is locked the tails are trimmed short (ears).
+// amount of thread. Until the knot is tied, the long tail's end lies at the exit
+// hole: where the hand let go of the needle, so it can take hold of the thread
+// again without moving. Once the knot is locked the tails are trimmed short
+// (ears), one to each side of the stitch.
 class SutureThread {
 public:
     struct Input {
@@ -120,9 +123,9 @@ public:
     static constexpr double kSlackShown = 2.0;
     static constexpr double kKnotAt = 0.35;      // knot position along the loop, from the entry
     static constexpr double kShortTail = 4.0;    // mm
-    static constexpr double kLongTail = 10.0;    // mm, before any thread is drawn through
+    static constexpr double kLongTail = 7.0;     // mm, before any thread is drawn through
     static constexpr double kMaxLongTail = 30.0; // mm
-    static constexpr double kEar = 3.0;          // trimmed tails, mm
+    static constexpr double kEar = 1.6;          // trimmed tails, mm
 
     SutureThread(const Input& in, const RopeParams& params = RopeParams{});
 

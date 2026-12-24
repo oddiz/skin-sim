@@ -59,7 +59,7 @@ var _probe_text := ""
 ## The look's way of drawing (Look.overlay_style): thread_width,
 ## thread_color (a real thread; load as rings at the needle holes), ink_bleed,
 ## outline
-## (dark edge under the thread), knot (a knot on the thread). Empty: plain.
+## (dark edge under the thread). Empty: plain.
 var style := {}
 ## Where to read the colour map's value (mouse or finger; x < 0: nowhere).
 var probe_pos := Vector2(-1, -1)
@@ -308,6 +308,11 @@ func _draw_sutures(font: Font) -> void:
 			# Loop stress: stress along the thread in the tissue the loop
 			# holds (+ stretched, - squeezed).
 			label += "  %+.0f kPa" % su.loop_stress_kpa
+		if threads.has(su.id) and su.id == selected_suture and not threads[su.id].locked:
+			# Clear of the ring at the exit, where the thread is taken hold of.
+			var clear := (b - a).normalized() * 12.0
+			a -= clear
+			b += clear
 		_pill(font, _beyond_end(font, a, b, label, 12), label, 12, _suture_color(su))
 	if not stitch.is_empty() and threads.has(stitch.id):
 		_draw_stitch_ui(font, threads[stitch.id])
@@ -328,8 +333,8 @@ func _suture_color(su: Dictionary) -> Color:
 
 ## One stitch's thread (SkinSheet.get_threads entry): the loop over the
 ## wound and the two tails, as polylines with a shadow that falls further
-## from the thread the higher it is off the skin (a lifted tail), and the
-## knot: one wrap per throw, two for the surgeon's first.
+## from the thread the higher it is off the skin (a lifted tail). The knot is
+## the loop's own thread weaving like "~~" (_weave_knot), over the tails.
 func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var tw: float = style.get("thread_width", 2.5)
 	var real: Variant = style.get("thread_color")
@@ -339,10 +344,15 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	# thread), plus a small constant offset so a thread lying on the skin
 	# still shows one.
 	var xs := xf.translated(Vector2(0.9, 1.5))
-	var polys := [[xf * (th.loop_2d as PackedVector2Array), xs * (th.loop_shadow_2d as PackedVector2Array)],
-		[xf * (th.tails_2d as PackedVector2Array), xs * (th.tails_shadow_2d as PackedVector2Array)]]
+	var loop_pts: PackedVector2Array = xf * (th.loop_2d as PackedVector2Array)
+	var loop_sh: PackedVector2Array = xs * (th.loop_shadow_2d as PackedVector2Array)
+	var knot := camera.unproject_position(th.knot)
+	var at := _nearest_point(loop_pts, knot)
+	var tails := _tails_from_weave(xf * (th.tails_2d as PackedVector2Array), knot, loop_pts, at, tw)
+	var tails_sh := _tails_from_weave(xs * (th.tails_shadow_2d as PackedVector2Array), knot, loop_sh, at, tw)
+	var polys := [[tails[0], tails_sh[0]], [tails[1], tails_sh[1]],
+		[_weave_knot(loop_pts, at, tw), _weave_knot(loop_sh, at, tw)]]
 	# Needle holes, under the thread.
-	var loop_pts: PackedVector2Array = polys[0][0]
 	if loop_pts.size() >= 2:
 		for h in [loop_pts[0], loop_pts[loop_pts.size() - 1]]:
 			draw_circle(h, 2.2, Color(0.25, 0.04, 0.04, 0.9))
@@ -371,27 +381,71 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 			# Monofilament catches the light: a thin highlight along it.
 			var hl := Transform2D(0.0, Vector2(-0.4, -0.5)) * pts
 			draw_polyline(hl, Color(1, 1, 1, 0.22), maxf(0.8, tw * 0.35))
-	_draw_knot(th, su, col, tw)
-
-
-func _draw_knot(th: Dictionary, su: Dictionary, col: Color, tw: float) -> void:
-	var k := camera.unproject_position(th.knot)
-	var dir := camera.unproject_position(su.b) - camera.unproject_position(su.a)
-	dir = dir.normalized() if dir.length() > 1.0 else Vector2.RIGHT
-	var across := Vector2(-dir.y, dir.x)
-	# The surgeon's first throw is a double wrap; the two locking throws add two.
-	var wraps := 4 if th.locked else 2
-	var dark := Color(0.06, 0.04, 0.04, 0.85)
-	# Each wrap: a short thick bar across the thread, outlined (two lines:
-	# far cheaper than a filled polygon, which is triangulated every call).
-	var half := across * tw * 1.9
-	for i in wraps:
-		var c := k + dir * (i - (wraps - 1) * 0.5) * tw * 1.15
-		draw_line(c - half - across, c + half + across, dark, tw * 1.0 + 2.0)
-		draw_line(c - half, c + half, col, tw * 1.0)
 	if not th.locked:
 		# Not tied off yet: an amber ring until it is.
-		draw_arc(k, tw * 4.0 + 6.0, 0.0, TAU, 28, Color(1.0, 0.72, 0.2, 0.8), 1.5, true)
+		draw_arc(knot, _weave_frame(loop_pts, at, tw)[0].length() + 6.0, 0.0, TAU, 28, Color(1.0, 0.72, 0.2, 0.8), 1.5, true)
+
+
+## The knot's half length and the height of its waves, in thread widths.
+const KNOT_HALF := 8.0
+const KNOT_WAVE := 1.7
+
+
+func _nearest_point(pts: PackedVector2Array, p: Vector2) -> int:
+	var best := 0
+	for i in pts.size():
+		if pts[i].distance_squared_to(p) < pts[best].distance_squared_to(p):
+			best = i
+	return best
+
+
+## Half the knot's extent along the stitch, and the height of its waves (px,
+## as a vector towards the short tail's side), with the knot at loop[at].
+func _weave_frame(loop: PackedVector2Array, at: int, tw: float) -> Array[Vector2]:
+	var a := loop[0]
+	var b := loop[loop.size() - 1]
+	var dir := (b - a).normalized() if a.distance_to(b) > 1.0 else Vector2.RIGHT
+	# Zoomed out, or on a small bite: smaller, so some thread shows either side.
+	var half := minf(minf(KNOT_HALF * tw, 0.25 * a.distance_to(b)),
+		0.8 * minf(loop[at].distance_to(a), loop[at].distance_to(b)))
+	return [dir * half, dir.orthogonal() * minf(KNOT_WAVE * tw, 0.3 * half)]
+
+
+## The loop with its knot drawn in: at loop[at] the thread runs in two waves,
+## "~~", along the stitch. The strands from the needle holes shift gradually
+## to the weave's two ends. One polyline, so outline, highlight and shadow
+## follow the weave.
+func _weave_knot(loop: PackedVector2Array, at: int, tw: float) -> PackedVector2Array:
+	if at < 1 or at >= loop.size() - 1:
+		return loop
+	var frame := _weave_frame(loop, at, tw)
+	var last := loop.size() - 1
+	var out := PackedVector2Array()
+	for i in at:
+		out.append(loop[i] - frame[0] * (float(i) / at))
+	for n in 25:
+		var t := n / 24.0
+		out.append(loop[at] + frame[0] * (2.0 * t - 1.0) + frame[1] * sin(2.0 * TAU * t))
+	for i in range(at + 1, last + 1):
+		out.append(loop[i] + frame[0] * (float(last - i) / (last - at)))
+	return out
+
+
+## The two tails (short, long), each leaving the weave at its outermost
+## crest instead of crossing it; their far ends stay where they are.
+func _tails_from_weave(tails: PackedVector2Array, knot: Vector2, loop: PackedVector2Array, at: int,
+		tw: float) -> Array[PackedVector2Array]:
+	var mid := _nearest_point(tails, knot)
+	var short := tails.slice(0, mid + 1)
+	var long := tails.slice(mid)
+	if at >= 1 and at < loop.size() - 1:
+		var frame := _weave_frame(loop, at, tw)
+		var crest := -0.75 * frame[0] + frame[1]
+		for i in short.size():
+			short[i] += crest * (float(i) / maxi(short.size() - 1, 1))
+		for i in long.size():
+			long[i] -= crest * (1.0 - float(i) / maxi(long.size() - 1, 1))
+	return [short, long]
 
 
 ## The selected stitch: where to take hold (a pulsing ring on the thread's
