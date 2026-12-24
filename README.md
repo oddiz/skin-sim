@@ -765,6 +765,13 @@ too stiff and cut off the peaks. So the mesh follows the deformation
 Check, default skin pulled with 5 N: the peak stress beside the grab is ~200 kPa on an
 even 2.5 mm mesh, ~290 kPa on the adaptive one and ~297 kPa on a very fine one.
 
+What you see is not every step of the solver. After a suture is tied the lips are laid
+down, overlapping skin is pushed apart and the mesh changes, and the solver tries many
+shapes on the way; drawn as they come, they make the flap quiver. So those trials stay
+hidden, and the skin shown glides from its last good shape to the solution
+(`Sheet::present`). Forces always come from the solver, and at rest the skin shown is
+exactly the solution.
+
 ## Tests
 
 `scons run_tests` runs the unit tests. An opt-in stress test throws ~1600

@@ -459,7 +459,12 @@ void SkinSheet::_process(double p_delta) {
         mesh_changed();
         last_step_.converged = false;  // still to settle on the new mesh
     }
-    if (last_step_.iterations > 0 || adapted) {  // only re-upload when something moved
+    // Show the skin gliding into place rather than the solver's trials (see
+    // Sheet::present). It is at rest once the picture is, too.
+    const bool was_gliding = gliding_;
+    gliding_ = sheet_->present(p_delta);
+    if (gliding_) last_step_.converged = false;
+    if (last_step_.iterations > 0 || adapted || gliding_ || was_gliding) {  // only re-upload when something moved
         update_render_mesh();
         last_mesh_ms_ = static_cast<double>(Time::get_singleton()->get_ticks_usec() - t1) / 1000.0;
     } else {

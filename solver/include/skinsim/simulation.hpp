@@ -171,10 +171,22 @@ public:
     Eigen::Map<const Eigen::Matrix2Xd> positions() const {
         return Eigen::Map<const Eigen::Matrix2Xd>(x_.data(), 2, mesh_.vertex_count());
     }
-    const Eigen::VectorXd& dofs() const { return x_; }
+    // The solver's own state. The same as positions(), except while a shape is
+    // being shown in its place (see show()).
+    const Eigen::VectorXd& dofs() const { return solved_.size() > 0 ? solved_ : x_; }
     // Set all positions (e.g. carried over from a previous mesh). Pinned nodes
     // are put back at rest: by definition they cannot be anywhere else.
     void set_dofs(const Eigen::VectorXd& x);
+    // Show another shape than the solver's (Sheet::present() uses this to hide
+    // the solver's trial shapes). positions() and everything found by looking
+    // at or touching the skin (picking, cutting, markings, stress maps) then
+    // refer to the shape shown; forces and the solve itself keep to dofs().
+    // An empty vector ends it.
+    void show(const Eigen::VectorXd& shape);
+    // The lips are lifted, being laid down or being pushed apart: until the
+    // skin is at rest, dofs() are the solver's trials, not a movement of skin.
+    bool sorting_lips() const { return sorting_lips_; }
+    bool lifted() const { return lips_ == Lips::Lifted; }
     void reset();  // back to rest, grabs released (sutures stay: they are surgery, not handling)
 
     // --- interaction ---
@@ -374,6 +386,7 @@ public:
     bool tunnels(const Eigen::VectorXd& from, const Eigen::VectorXd& to) const;
 
 private:
+    StepInfo solve(int max_iterations);  // step(), working on x_
     struct Element {
         int triangle;                        // index into mesh_.triangles
         std::array<int, 3> v;                // vertex indices
@@ -513,6 +526,7 @@ private:
         Freeing,  // overlapping skin is being pushed apart
     };
     Lips lips_ = Lips::Contact;
+    bool sorting_lips_ = false;
     double rest_tolerance_ = 1e-8;
     int free_attempts_ = 0;       // since the last change
     int free_iterations_ = 0;     // in this attempt
@@ -540,7 +554,8 @@ private:
     ContactParams contact_params_;
     std::vector<Element> elements_;
     Eigen::VectorXd rest_;       // X, the rest positions as a dof vector
-    Eigen::VectorXd x_;          // current positions
+    Eigen::VectorXd x_;          // current positions, as shown
+    Eigen::VectorXd solved_;     // the solver's positions while others are shown (else empty)
     Eigen::VectorXd node_area_;  // lumped area per node (1/3 of each adjacent triangle)
     std::vector<std::vector<int>> neighbours_;  // vertex -> vertices sharing an edge
     std::vector<std::vector<int>> vertex_elements_;  // vertex -> indices into elements_

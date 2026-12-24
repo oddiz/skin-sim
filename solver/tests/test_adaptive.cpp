@@ -305,3 +305,97 @@ TEST_CASE("freeing a tangle never blows up in exponentially stiffening skin") {
     CHECK_FALSE(s.simulation().tangled());
     CHECK(s.simulation().triangle_field(Field::MaxPrincipalStress).allFinite());
 }
+
+// ---------------------------------------------------------------------------
+// What is shown while the solver works (Sheet::present)
+// ---------------------------------------------------------------------------
+
+TEST_CASE("tying a stitch: the flap shown glides into place, it does not quiver") {
+    // The same stitches, showing the solver's trials or the glide. "Quiver":
+    // how far any point goes back on its own last move, summed over the frames.
+    auto quiver = [](bool glide, Eigen::VectorXd& end) {
+        Sheet s(SheetGeometry{110.0, 80.0, 2.5});
+        raise_rhomboid(s, 135.0);
+        s.present(0.02);
+        std::vector<V> points;  // off the incisions, so that each stays on its side
+        for (double y = -25.37; y < 25.0; y += 2.0)
+            for (double x = -30.41; x < 30.0; x += 2.0) {
+                V p;
+                if (s.simulation().current_position_at_rest(V(x, y), p)) points.emplace_back(x, y);
+            }
+        auto shown = [&] {
+            std::vector<V> out(points.size(), V::Zero());
+            for (size_t i = 0; i < points.size(); ++i) s.simulation().current_position_at_rest(points[i], out[i]);
+            return out;
+        };
+        std::vector<double> back(points.size(), 0.0);
+        for (const auto& [entry, exit] : s.flap(0).key_sutures) {
+            SutureRecord r;
+            r.rest_a = r.inside_a = entry;
+            r.rest_b = r.inside_b = exit;
+            REQUIRE(s.simulation().restore_suture(r) > 0);
+            std::vector<V> before = shown(), last(points.size(), V::Zero());
+            bool moving = true;
+            for (int frame = 0; frame < 400 && moving; ++frame) {
+                const bool rest = s.simulation().step(2).converged;
+                const bool changed = s.adapt();
+                moving = (glide && s.present(0.02)) || changed || !rest;
+                const std::vector<V> now = shown();
+                for (size_t i = 0; i < points.size(); ++i) {
+                    const V move = now[i] - before[i];
+                    if (move.dot(last[i]) < 0.0) back[i] += std::min(move.norm(), last[i].norm());
+                    last[i] = move;
+                }
+                before = now;
+            }
+            CHECK_FALSE(moving);
+        }
+        // At rest the picture is the solution, not something near it.
+        CHECK(Eigen::Map<const Eigen::VectorXd>(s.simulation().positions().data(), s.simulation().dofs().size()) ==
+              s.simulation().dofs());
+        end = s.simulation().dofs();
+        return *std::max_element(back.begin(), back.end());
+    };
+    Eigen::VectorXd end_raw, end_glide;
+    const double raw = quiver(false, end_raw), glide = quiver(true, end_glide);
+    MESSAGE("quiver " << raw << " mm (solver's trials), " << glide << " mm (as shown)");
+    CHECK(glide < 0.5);
+    CHECK(glide < 0.3 * raw);
+    CHECK(end_raw == end_glide);  // showing changes nothing about the answer
+}
+
+TEST_CASE("a dragged grab is shown as solved, without lag") {
+    Sheet s(kGeometry);
+    s.simulation().set_params(skin());
+    REQUIRE(s.settle());
+    s.present(0.02);
+    s.simulation().grab(1, V(0, 0));
+    for (int k = 1; k <= 40; ++k) {
+        s.simulation().move_grab(1, V(0.3 * k, 0));
+        s.simulation().step(3);
+        s.adapt();
+        CHECK_FALSE(s.present(0.02));
+    }
+}
+
+TEST_CASE("forces come from the solver's state while another shape is shown") {
+    Sheet s(kGeometry);
+    s.simulation().set_params(skin());
+    Simulation& sim = s.simulation();
+    sim.grab(1, V(0, 0));
+    sim.move_grab(1, V(5, 0));
+    REQUIRE(s.settle());
+    Simulation& now = s.simulation();
+    const Eigen::VectorXd solved = now.dofs();
+    const GrabInfo before = now.grab_info().front();
+    Eigen::VectorXd rest(solved.size());
+    for (int v = 0; v < s.mesh().vertex_count(); ++v) rest.segment<2>(2 * v) = s.mesh().rest_positions.col(v);
+    now.show(rest);
+    CHECK(now.positions().col(0) == s.mesh().rest_positions.col(0));
+    CHECK(now.dofs() == solved);
+    CHECK(now.grab_info().front().force == doctest::Approx(before.force));
+    CHECK(now.grab_info().front().point.norm() < 0.1);
+    CHECK(now.step(5).iterations == 0);  // showing does not disturb the solution
+    now.show({});
+    CHECK(now.positions().col(0) == solved.head<2>());
+}

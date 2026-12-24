@@ -468,6 +468,7 @@ private:
     // pointer is destroyed or reassigned: C++'s answer to "who frees this?".
     std::unique_ptr<skinsim::Sheet> sheet_;
     skinsim::StepInfo last_step_;
+    bool gliding_ = false;  // the shape shown is still on its way (Sheet::present)
     double last_step_ms_ = 0.0;
     double last_threads_ms_ = 0.0;  // the suture threads' rope physics, last frame
     double last_mesh_ms_ = 0.0;
