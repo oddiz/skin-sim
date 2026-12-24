@@ -106,7 +106,7 @@ private:
 // amount of thread. Until the knot is tied, the long tail's end lies at the exit
 // hole: where the hand let go of the needle, so it can take hold of the thread
 // again without moving. Once the knot is locked the tails are trimmed short
-// (ears), one to each side of the stitch.
+// (ears), both on the same side of the stitch, as a square knot leaves them.
 class SutureThread {
 public:
     struct Input {

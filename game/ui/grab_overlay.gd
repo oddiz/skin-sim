@@ -334,7 +334,7 @@ func _suture_color(su: Dictionary) -> Color:
 ## One stitch's thread (SkinSheet.get_threads entry): the loop over the
 ## wound and the two tails, as polylines with a shadow that falls further
 ## from the thread the higher it is off the skin (a lifted tail). The knot is
-## the loop's own thread weaving like "~~" (_weave_knot), over the tails.
+## drawn between the strands and the tails: see _knot_ropes.
 func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var tw: float = style.get("thread_width", 2.5)
 	var real: Variant = style.get("thread_color")
@@ -348,10 +348,24 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var loop_sh: PackedVector2Array = xs * (th.loop_shadow_2d as PackedVector2Array)
 	var knot := camera.unproject_position(th.knot)
 	var at := _nearest_point(loop_pts, knot)
-	var tails := _tails_from_weave(xf * (th.tails_2d as PackedVector2Array), knot, loop_pts, at, tw)
-	var tails_sh := _tails_from_weave(xs * (th.tails_shadow_2d as PackedVector2Array), knot, loop_sh, at, tw)
-	var polys := [[tails[0], tails_sh[0]], [tails[1], tails_sh[1]],
-		[_weave_knot(loop_pts, at, tw), _weave_knot(loop_sh, at, tw)]]
+	var fr := _knot_frame(loop_pts, at, tw)
+	var knot_w := minf(tw, fr[0].length() / 4.0)
+	var side := fr[1] * knot_w
+	var ropes := _knot_ropes(loop_pts[at], fr[0], side, th.locked)
+	# [points, shadow, width]: the strands from the holes, the tails, the knot.
+	var polys := []
+	var strands := _join_knot(loop_pts, at, -fr[0], fr[0])
+	var strands_sh := _join_knot(loop_sh, at, -fr[0], fr[0])
+	var tails: PackedVector2Array = xf * (th.tails_2d as PackedVector2Array)
+	var mid := _nearest_point(tails, knot)
+	var top := side * (2.0 * (KNOT_LEG if th.locked else KNOT_TWIST))
+	var ears := _join_knot(tails, mid, top - fr[0], top + fr[0])
+	var ears_sh := _join_knot(xs * (th.tails_shadow_2d as PackedVector2Array), mid, top - fr[0], top + fr[0])
+	for n in 2:
+		polys.append([strands[n], strands_sh[n], tw])
+		polys.append([ears[n], ears_sh[n], tw])
+	for rope in ropes:
+		polys.append([rope, Transform2D(0.0, Vector2(0.9, 1.5)) * rope, knot_w])
 	# Needle holes, under the thread.
 	if loop_pts.size() >= 2:
 		for h in [loop_pts[0], loop_pts[loop_pts.size() - 1]]:
@@ -362,33 +376,54 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	# not on the soft shadow or the thin highlight.)
 	for pp in polys:
 		if pp[0].size() >= 2:
-			draw_polyline(pp[1], Color(0, 0, 0, 0.25), tw + 1.0)
+			draw_polyline(pp[1], Color(0, 0, 0, 0.25), pp[2] + 1.0)
 	if su.id == selected_suture:
 		for pp in polys:
 			if pp[0].size() >= 2:
-				draw_polyline(pp[0], Color(1, 1, 1, 0.85), tw + 4.5, true)
+				draw_polyline(pp[0], Color(1, 1, 1, 0.85), pp[2] + 4.5, true)
 	for pp in polys:
-		var pts: PackedVector2Array = pp[0]
-		if pts.size() < 2:
-			continue
-		if style.get("glow", false):
-			draw_polyline(pts, Color(col, 0.18), tw + 10.0, true)
-			draw_polyline(pts, Color(col, 0.3), tw + 5.0, true)
-		if real == null:
-			draw_polyline(pts, Color(0.08, 0.04, 0.04, 0.75), tw + 2.0, true)
-		draw_polyline(pts, col, tw, true)
-		if real != null:
-			# Monofilament catches the light: a thin highlight along it.
-			var hl := Transform2D(0.0, Vector2(-0.4, -0.5)) * pts
-			draw_polyline(hl, Color(1, 1, 1, 0.22), maxf(0.8, tw * 0.35))
+		if pp[0].size() >= 2:
+			_draw_strand(pp[0], col, pp[2], real != null, style.get("glow", false))
+	# The crossings, over what is drawn already: the second rope passes over
+	# the first everywhere but in the middle, where the first is on top.
+	var middle := ropes[0].slice(int(ropes[0].size() * 0.36), int(ropes[0].size() * 0.64) + 1)
+	var over := [ropes[1], middle]
+	if th.locked:  # the bight crosses the middle twice, going and coming back
+		var n: int = ropes[0].size()
+		over = [ropes[1], ropes[0].slice(KNOT_MID - 3, KNOT_MID + 4),
+			ropes[0].slice(n - KNOT_MID - 4, n - KNOT_MID + 3)]
+	# An edge between the strands, or a black thread's crossings would not show.
+	var edge := Color(0.78, 0.74, 0.72) if real != null else Color(0.08, 0.04, 0.04)
+	for pts in over:
+		draw_polyline(pts, edge, knot_w + maxf(1.0, 0.7 * knot_w), true)
+		draw_polyline(pts, col, knot_w, true)
 	if not th.locked:
 		# Not tied off yet: an amber ring until it is.
-		draw_arc(knot, _weave_frame(loop_pts, at, tw)[0].length() + 6.0, 0.0, TAU, 28, Color(1.0, 0.72, 0.2, 0.8), 1.5, true)
+		draw_arc(knot + 0.5 * top, fr[0].length() + 6.0, 0.0, TAU, 28, Color(1.0, 0.72, 0.2, 0.8), 1.5, true)
 
 
-## The knot's half length and the height of its waves, in thread widths.
-const KNOT_HALF := 8.0
-const KNOT_WAVE := 1.7
+func _draw_strand(pts: PackedVector2Array, col: Color, width: float, real: bool, glow: bool) -> void:
+	if glow:
+		draw_polyline(pts, Color(col, 0.18), width + 10.0, true)
+		draw_polyline(pts, Color(col, 0.3), width + 5.0, true)
+	if not real:
+		draw_polyline(pts, Color(0.08, 0.04, 0.04, 0.75), width + 2.0, true)
+	draw_polyline(pts, col, width, true)
+	if real:
+		# Monofilament catches the light: a thin highlight along it.
+		var hl := Transform2D(0.0, Vector2(-0.4, -0.5)) * pts
+		draw_polyline(hl, Color(1, 1, 1, 0.22), maxf(0.8, width * 0.35))
+
+
+## The knot's shape, in thread widths: its greatest half length; half the
+## distance between a bight's two legs, and between them where it wraps the
+## other bight; and half the height of the loose throw's twist.
+const KNOT_HALF := 9.0
+const KNOT_LEG := 1.1
+const KNOT_WRAP := 2.7
+const KNOT_TWIST := 1.6
+## The point of a tied rope (see _knot_ropes) at the middle of the knot.
+const KNOT_MID := 8
 
 
 func _nearest_point(pts: PackedVector2Array, p: Vector2) -> int:
@@ -399,53 +434,59 @@ func _nearest_point(pts: PackedVector2Array, p: Vector2) -> int:
 	return best
 
 
-## Half the knot's extent along the stitch, and the height of its waves (px,
-## as a vector towards the short tail's side), with the knot at loop[at].
-func _weave_frame(loop: PackedVector2Array, at: int, tw: float) -> Array[Vector2]:
+## Half the knot's extent along the stitch (px), and the unit vector across
+## it towards the tails' side, with the knot at loop[at].
+func _knot_frame(loop: PackedVector2Array, at: int, tw: float) -> Array[Vector2]:
 	var a := loop[0]
 	var b := loop[loop.size() - 1]
 	var dir := (b - a).normalized() if a.distance_to(b) > 1.0 else Vector2.RIGHT
 	# Zoomed out, or on a small bite: smaller, so some thread shows either side.
 	var half := minf(minf(KNOT_HALF * tw, 0.25 * a.distance_to(b)),
 		0.8 * minf(loop[at].distance_to(a), loop[at].distance_to(b)))
-	return [dir * half, dir.orthogonal() * minf(KNOT_WAVE * tw, 0.3 * half)]
+	return [dir * maxf(half, 1.0), dir.orthogonal()]
 
 
-## The loop with its knot drawn in: at loop[at] the thread runs in two waves,
-## "~~", along the stitch. The strands from the needle holes shift gradually
-## to the weave's two ends. One polyline, so outline, highlight and shadow
-## follow the weave.
-func _weave_knot(loop: PackedVector2Array, at: int, tw: float) -> PackedVector2Array:
-	if at < 1 or at >= loop.size() - 1:
-		return loop
-	var frame := _weave_frame(loop, at, tw)
-	var last := loop.size() - 1
-	var out := PackedVector2Array()
-	for i in at:
-		out.append(loop[i] - frame[0] * (float(i) / at))
-	for n in 25:
-		var t := n / 24.0
-		out.append(loop[at] + frame[0] * (2.0 * t - 1.0) + frame[1] * sin(2.0 * TAU * t))
-	for i in range(at + 1, last + 1):
-		out.append(loop[i] + frame[0] * (float(last - i) / (last - at)))
-	return out
+## The two ropes of the knot, seen from above; the first comes from the entry
+## (left, say), the second is its mirror image. `side`: one thread width across.
+##
+## Tied: a square (reef) knot, two interlocked bights. Each rope comes in,
+## wraps round the other bight's legs and goes back out beside itself, so
+## each ear lies next to its own strand and both ears are on the same side of
+## the stitch (on opposite sides it would be a thief knot; an ear and its
+## strand on different sides of the other bight, a granny).
+##
+## Loose: the first throw, the two ropes twisted round each other, so each
+## goes on to the far side: three crossings, the middle one the other way up.
+func _knot_ropes(k: Vector2, half: Vector2, side: Vector2, tied: bool) -> Array[PackedVector2Array]:
+	var pts := PackedVector2Array()  # x along (-1..1), y across (thread widths, 0 = the strands' line)
+	if tied:
+		for i in 13:  # the strand's leg, widening round the other bight
+			var x := lerpf(-1.0, 0.4, i / 12.0)
+			pts.append(Vector2(x, -lerpf(KNOT_LEG, KNOT_WRAP, smoothstep(-0.5, 0.4, x))))
+		for i in range(1, 12):  # the bend
+			var ang := PI * (i / 12.0 - 0.5)
+			pts.append(Vector2(0.4 + 0.35 * cos(ang), KNOT_WRAP * sin(ang)))
+		for i in range(12, -1, -1):  # back out as the ear
+			pts.append(Vector2(pts[i].x, -pts[i].y))
+	else:
+		for i in 25:
+			var t := i / 24.0
+			pts.append(Vector2(2.0 * t - 1.0, -KNOT_TWIST * cos(3.0 * PI * t)))
+	var base := k + side * (KNOT_LEG if tied else KNOT_TWIST)
+	return [Transform2D(half, side, base) * pts, Transform2D(-half, side, base) * pts]
 
 
-## The two tails (short, long), each leaving the weave at its outermost
-## crest instead of crossing it; their far ends stay where they are.
-func _tails_from_weave(tails: PackedVector2Array, knot: Vector2, loop: PackedVector2Array, at: int,
-		tw: float) -> Array[PackedVector2Array]:
-	var mid := _nearest_point(tails, knot)
-	var short := tails.slice(0, mid + 1)
-	var long := tails.slice(mid)
-	if at >= 1 and at < loop.size() - 1:
-		var frame := _weave_frame(loop, at, tw)
-		var crest := -0.75 * frame[0] + frame[1]
-		for i in short.size():
-			short[i] += crest * (float(i) / maxi(short.size() - 1, 1))
-		for i in long.size():
-			long[i] -= crest * (1.0 - float(i) / maxi(long.size() - 1, 1))
-	return [short, long]
+## A thread through the knot (its point `at`) opened up to make room for it:
+## the parts before and after, ending `before` and `after` from where the
+## knot was. The shift fades towards their far ends, which stay put.
+func _join_knot(line: PackedVector2Array, at: int, before: Vector2, after: Vector2) -> Array[PackedVector2Array]:
+	var first := line.slice(0, at + 1)
+	var second := line.slice(at)
+	for i in first.size():
+		first[i] += before * (float(i) / maxi(first.size() - 1, 1))
+	for i in second.size():
+		second[i] += after * (1.0 - float(i) / maxi(second.size() - 1, 1))
+	return [first, second]
 
 
 ## The selected stitch: where to take hold (a pulsing ring on the thread's
@@ -458,7 +499,11 @@ func _draw_stitch_ui(font: Font, th: Dictionary) -> void:
 	var white := Color(1, 1, 1, 0.92)
 	if not stitch.holding:
 		if stitch.tied:
-			draw_arc(k, 11.0, 0.0, TAU, 28, Color(1, 1, 1, 0.55), 1.5, true)
+			# Round the knot, not through it (as large as _knot_frame draws it).
+			var span := camera.unproject_position(th.loop[0]).distance_to(
+				camera.unproject_position(th.loop[th.loop.size() - 1]))
+			var half := minf(KNOT_HALF * float(style.get("thread_width", 2.5)), 0.25 * span)
+			draw_arc(k, maxf(half + 5.0, 13.0), 0.0, TAU, 32, Color(1, 1, 1, 0.55), 1.5, true)
 		else:
 			var pulse := 0.5 + 0.5 * sin(t * 4.0)
 			draw_arc(end, 12.0 + 3.0 * pulse, 0.0, TAU, 32, Color(1, 1, 1, 0.45 + 0.4 * pulse), 2.5, true)

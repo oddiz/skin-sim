@@ -116,9 +116,11 @@ TEST_CASE("suture thread: thread drawn through the knot lengthens the long tail;
     for (int f = 0; f < 60; ++f) t.update(in, 1.0 / 60.0);
     CHECK(t.long_tail_length() == doctest::Approx(SutureThread::kEar));
     for (const V3& p : t.tails()) CHECK((p - t.knot()).norm() < SutureThread::kEar + 0.5);
-    // The ears stick out to either side of the stitch (which runs along x).
+    // A square knot's ears: beside their own strands, both on one side of the stitch (along x).
     CHECK(t.tails().front().y() > t.knot().y() + 0.5);
-    CHECK(t.tails().back().y() < t.knot().y() - 0.5);
+    CHECK(t.tails().back().y() > t.knot().y() + 0.5);
+    CHECK(t.tails().front().x() < t.knot().x() - 0.5);
+    CHECK(t.tails().back().x() > t.knot().x() + 0.5);
 
     // A locked knot taken hold of again (to pull it tighter): the ear is
     // drawn out to the finger, and trimmed back when let go.
