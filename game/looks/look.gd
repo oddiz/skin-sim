@@ -140,7 +140,7 @@ func _illustration() -> void:
 	ambient_color = Color(0.85, 0.88, 1.0)
 	background = Color(0.13, 0.125, 0.12)
 	tonemap = Environment.TONE_MAPPER_FILMIC
-	overlay_style = {"thread_width": 3.0, "outline": true, "knot": true}
+	overlay_style = {"thread_width": 3.0, "outline": true}
 	bleed_scale = 0.35
 
 
@@ -221,7 +221,7 @@ func _game() -> void:
 	# (No 3D glow: it bloomed the whole pale skin and costs on phones; the
 	# threads' and markers' glow is drawn by the overlay.)
 	effects_default = true
-	overlay_style = {"thread_width": 3.0, "outline": true, "knot": true, "glow": true, "neon": true}
+	overlay_style = {"thread_width": 3.0, "outline": true, "glow": true, "neon": true}
 	bleed_scale = 1.0
 
 ## Put this look on the scene.

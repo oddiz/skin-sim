@@ -178,7 +178,7 @@ see [Pen and touch](#pen-and-touch-tablets).
 | Drag, then hold still ~0.6 s | Set a **skin hook**: a ring fills, and the grab stays when you let go (also while you suture or cut). Drag a hook to move it (Grab tool); tap it to let go (any tool). Grab strip: "Every grab holds"; in any tool, "Release hooks" in the top bar lets them all go |
 | Two fingers / wheel / right drag | Pan and zoom the view; Home fits the skin again |
 | Drag (Cut tool, C), or Shift + drag | Draw an incision: the skin opens behind the blade as you draw (cut in ~3 mm pieces, one re-mesh per frame; the whole stroke is one undo step) |
-| Drag (Suture tool, S) | Press at the needle entry, release at the exit (a curved needle shows the bite): the thread drops in with the first throw of a surgeon's knot, loose |
+| Drag (Suture tool, S) | Press at the needle entry, release at the exit (a curved needle shows the bite): the thread drops in with the first throw of a surgeon's knot, loose, its end (ring) where you let go |
 | Drag the thread's end (ring) or its knot, away from the wound | **Tighten**: every mm you pull draws a mm of thread through the knot and shortens the loop by a mm (1:1), after the slack is taken up. Move back and it opens again. A gauge round the knot shows the tension, where the edges met (green tick) and the breaking strength (red tick) |
 | Let go | **The knot is tied off** at that tension (square), the tails trimmed. Drag the knot again to pull it tighter: it eases back only to the tension already tied |
 | Tap a suture (Suture tool) | Select it (to finish its knot, or cut it); its thread becomes the one for new sutures |
@@ -287,7 +287,9 @@ needle out), **tighten** (pull the thread), **let go** (the knot is tied).
 The step tracker in the results card shows where the selected stitch is.
 
 - **Place.** The thread drops in with the first throw of a surgeon's knot (a
-  double throw) lying loose: no tension, the wound still gapes.
+  double throw) lying loose: no tension, the wound still gapes. The thread's
+  end lies at the exit, under the pointer (or finger) that just let go: press
+  again there and pull.
 - **Tighten.** Pulling the thread's end draws thread through the first
   throw: every mm the finger moves away from the knot (measured on the skin,
   whatever the zoom) is a mm of thread, and the loop shortens by as much
@@ -299,7 +301,9 @@ The step tracker in the results card shows where the selected stitch is.
   thread snaps at 5.9 N). While you hold the thread, moving back gives
   thread back and the wound opens again.
 - **Let go.** The knot is tied off at the tension reached (the two locking
-  throws, square) and the tails are trimmed to short ears. The solver keeps
+  throws, square) and the tails are trimmed to short ears. The knot is drawn as a
+  square knot: two interlocked bights, each ear beside its own strand; while
+  the thread is being pulled, only the first throw shows. The solver keeps
   the loop as short as the pull drew it (a one-way ratchet: it can shorten,
   never lengthen). Take hold of the knot again to pull it tighter: easing off
   then only goes back down to the tension already tied. Z takes a pull back

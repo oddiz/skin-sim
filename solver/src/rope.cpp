@@ -211,9 +211,14 @@ SutureThread::SutureThread(const Input& in, const RopeParams& params) : rope_(pa
     loop_a_ = make_strand(k, on_skin(in.hole_a), kLoopASegments);
     loop_b_ = make_strand(k, on_skin(in.hole_b), kLoopBSegments);
     const Eigen::Vector2d s_end = k2 - along * 0.6 * kShortTail + across * 0.8 * kShortTail;
-    const Eigen::Vector2d l_end = k2 + along * 0.7 * kLongTail - across * 0.7 * kLongTail;
     short_ = make_strand(k, Vec3(s_end.x(), s_end.y(), 0.5), kShortSegments);
-    long_ = make_strand(k, Vec3(l_end.x(), l_end.y(), 0.5), kLongSegments);
+    long_ = make_strand(k, on_skin(in.hole_b), kLongSegments);
+    // Both tails lie on the same side of the stitch, the long one in a bow.
+    for (int i = 1; i < kLongSegments; ++i) {
+        const double bow = 0.35 * kLongTail * std::sin(3.14159265358979 * i / kLongSegments);
+        const Vec3 p = rope_.position(long_[i]);
+        rope_.set_position(long_[i], Vec3(p.x() + bow * across.x(), p.y() + bow * across.y(), p.z()));
+    }
     update(in, 0.0);
 }
 
@@ -235,22 +240,29 @@ void SutureThread::update(const Input& in, double dt) {
     // again (to pull it tighter) has its ear drawn out to the finger, and
     // trimmed back when let go.
     if (locked && !held && (!was_locked_ || was_held_)) {
-        // What is left of each tail sticks out of the knot.
+        // What is left of each tail sticks out of the knot beside its own
+        // strand, both on the same side of the stitch (a square knot), leaning
+        // clear of the loop: the same whichever way the thread was pulled.
+        const Eigen::Vector2d along =
+            span > 1e-9 ? Eigen::Vector2d((in.hole_b - in.hole_a) / span) : Eigen::Vector2d(1, 0);
+        const Eigen::Vector2d across(-along.y(), along.x());
+        const Vec3 k = rope_.position(knot_);
         for (const std::vector<int>* tail : {&short_, &long_}) {
-            const Vec3 k = rope_.position(knot_);
-            Vec3 dir = rope_.position((*tail)[1]) - k;
-            dir.z() = std::max(dir.z(), 0.0);
-            dir = dir.norm() > 1e-9 ? Vec3(dir.normalized()) : Vec3(1, 0, 0);
+            const Eigen::Vector2d ear = (tail == &long_ ? 0.8 : -0.8) * along + 0.6 * across;
+            const Vec3 dir(ear.x(), ear.y(), 0.0);
             const int n = static_cast<int>(tail->size()) - 1;
             for (int i = 1; i <= n; ++i) rope_.set_position((*tail)[i], k + dir * (kEar * i / n));
         }
     }
     was_locked_ = locked;
+    // Loose, the long tail reaches from the knot to the exit hole however wide the bite.
+    const double loose_tail =
+        std::max(std::min(kMaxLongTail, kLongTail + 2.0 * std::max(0.0, in.slid)), (1.0 - kKnotAt) * loop);
     const double lengths[4] = {
         kKnotAt * loop,
         (1.0 - kKnotAt) * loop,
         locked ? kEar : kShortTail,
-        locked ? kEar : std::min(kMaxLongTail, kLongTail + 2.0 * std::max(0.0, in.slid)),
+        locked ? kEar : loose_tail,
     };
     // Held by the finger, the long tail runs straight from the knot to it:
     // a pulled thread is taut (where the finger is nearer, it is thread
@@ -263,9 +275,12 @@ void SutureThread::update(const Input& in, double dt) {
         for (int seg : segments_of_[s]) rope_.set_rest_length(seg, piece);
     }
 
-    // The long tail's end goes where the finger is; let go, it falls.
+    // The long tail's end goes where the finger is; let go, it lies at the
+    // exit hole until the knot is tied.
     if (held) {
         rope_.pin(long_.back(), in.hold);
+    } else if (!locked) {
+        rope_.pin(long_.back(), on_skin(in.hole_b));
     } else if (was_held_ || rope_.pinned(long_.back())) {
         rope_.unpin(long_.back());
     }

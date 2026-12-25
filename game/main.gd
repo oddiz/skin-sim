@@ -34,9 +34,9 @@ extends Node3D
 ##           blade as it moves (cut in short pieces, one undo step).
 ##   SUTURE  press where the needle goes in, drag, release where it comes out:
 ##           the thread is laid with the first throw of a surgeon's knot,
-##           loose. Drag the thread's end (its ring) away from the wound to
-##           pull it tight: the wound closes as the thread slides through the
-##           knot; move back and it eases off. Let go and the knot is tied
+##           loose. Drag the thread's end (its ring, where you let go) away from
+##           the wound to pull it tight: the wound closes as the thread slides
+##           through the knot; move back and it eases off. Let go and the knot is tied
 ##           off at that tension (square). Take hold of a tied knot again to
 ##           pull it tighter (it eases back only to what it held). Tap a
 ##           suture to select it; Del cuts it out (Z ties it again). T cycles
@@ -1413,7 +1413,7 @@ func _commit_suture(end: Vector2) -> void:
 	if id >= 0:
 		_history.append({"kind": "suture", "id": id})
 		_select_suture(id)
-		_status = "Surgeon's throw laid, loose. Drag the thread's end away from the wound to tighten it."
+		_status = "Surgeon's throw laid, loose. Press again where you let go (the ring) and pull away to tighten it."
 	else:
 		_status = "No suture: the needle must go in and come out on skin."
 
@@ -1472,7 +1472,7 @@ func _try_start_pull(index: int, pos: Vector2) -> bool:
 	var k0: Vector3 = th.knot
 	k0.y = 0.0
 	_pull = {"id": su.id, "knot": k0, "start_mm": _screen_to_sheet_plane(pos).distance_to(k0),
-		"tightness": su.tightness, "locked": su.locked, "n": 0.0, "ticks": 0}
+		"tightness": su.tightness, "locked": su.locked, "n": 0.0, "ticks": 0, "drawn": 0.0}
 	_move_pull(pos)
 	return true
 
@@ -1487,6 +1487,7 @@ func _move_pull(pos: Vector2) -> void:
 	sheet.set_thread_hold(id, finger, LIFT_MM)
 	var drawn := maxf(0.0, finger.distance_to(_pull.knot) - _pull.start_mm)
 	sheet.set_suture_drawn(id, drawn)
+	_pull.drawn = drawn
 	var n: float = su.tension_n  # (a frame behind: the skin answers as it settles)
 	_pull.n = n
 	# A tick in the hand for every half newton (either way).
@@ -1543,6 +1544,7 @@ func _stitch_ui(su: Dictionary) -> Dictionary:
 		return {}
 	var holding: bool = _pull_touch != -1 and _pull.get("id", -1) == su.id
 	return {"id": su.id, "tied": su.locked, "holding": holding,
+		"tightening": holding and _pull.get("drawn", 0.0) > 0.0,
 		"n": _pull.get("n", 0.0) if holding else 0.0,
 		"max_n": _max_pull(su), "strength": su.strength_n, "tension": su.tension_n,
 		"gap": su.lip_gap_mm, "loop_kpa": su.loop_stress_kpa, "met": _edges_met.get(su.id, -1.0)}
@@ -1616,13 +1618,15 @@ func _place_suture_buttons(su: Dictionary) -> void:
 		return
 	var a := camera.unproject_position(su.a)
 	var b := camera.unproject_position(su.b)
-	# Just past the thread's left end, in line with it: neighbouring sutures
-	# sit side by side along the wound, so this spot is usually clear.
+	# Just past one end of the thread, in line with it: neighbouring sutures
+	# sit side by side along the wound, so this spot is usually clear. The
+	# left end, or the entry while the stitch is loose: its thread is taken
+	# hold of at the exit.
 	var size := _suture_buttons.get_combined_minimum_size()
-	var left := a if a.x <= b.x else b
-	var right := b if a.x <= b.x else a
-	var dir := (left - right).normalized() if left.distance_to(right) > 1.0 else Vector2.LEFT
-	var centre := left + dir * (22.0 + 0.5 * size.x)
+	var near := a if a.x <= b.x or not su.locked else b
+	var far := b if near == a else a
+	var dir := (near - far).normalized() if near.distance_to(far) > 1.0 else Vector2.LEFT
+	var centre := near + dir * (22.0 + 0.5 * size.x)
 	var anchor := centre - 0.5 * size
 	var vp := get_viewport().get_visible_rect().size
 	var fr := ui.free_rect()

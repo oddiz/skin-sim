@@ -816,7 +816,7 @@ func _build_help() -> void:
 	v.add_child(Style.label("To hold the skin where it is, keep your finger still for a moment while grabbing (Grab tool): the ring fills and a hook is set. It stays when you let go, also while you suture. Drag a hook to move it; tap it to let go (in any tool). \"Release hooks\" in the top bar lets them all go.", "Caption", true))
 	v.add_child(Style.label("STITCHING", "SectionTitle"))
 	v.add_child(Style.label("1  Place: press at the needle's entry, drag across the wound, lift at the exit. The first throw of a surgeon's knot lies loose.\n"
-		+ "2  Tighten: drag the thread's end (the ring) away from the wound. Each mm you pull closes the gap by about a mm, once the slack is taken up; move back to ease off.\n"
+		+ "2  Tighten: press again where you let go (the ring: the thread's end) and drag away from the wound. Each mm you pull closes the gap by about a mm, once the slack is taken up; move back to ease off.\n"
 		+ "3  Let go: the knot is tied off (square) at that tension. Drag its knot again to pull it tighter; it eases back only to what it held.",
 		"Caption", true))
 	v.add_child(Style.label("KEYBOARD AND MOUSE", "SectionTitle"))
