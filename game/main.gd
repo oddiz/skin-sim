@@ -1472,7 +1472,7 @@ func _try_start_pull(index: int, pos: Vector2) -> bool:
 	var k0: Vector3 = th.knot
 	k0.y = 0.0
 	_pull = {"id": su.id, "knot": k0, "start_mm": _screen_to_sheet_plane(pos).distance_to(k0),
-		"tightness": su.tightness, "locked": su.locked, "n": 0.0, "ticks": 0}
+		"tightness": su.tightness, "locked": su.locked, "n": 0.0, "ticks": 0, "drawn": 0.0}
 	_move_pull(pos)
 	return true
 
@@ -1487,6 +1487,7 @@ func _move_pull(pos: Vector2) -> void:
 	sheet.set_thread_hold(id, finger, LIFT_MM)
 	var drawn := maxf(0.0, finger.distance_to(_pull.knot) - _pull.start_mm)
 	sheet.set_suture_drawn(id, drawn)
+	_pull.drawn = drawn
 	var n: float = su.tension_n  # (a frame behind: the skin answers as it settles)
 	_pull.n = n
 	# A tick in the hand for every half newton (either way).
@@ -1543,6 +1544,7 @@ func _stitch_ui(su: Dictionary) -> Dictionary:
 		return {}
 	var holding: bool = _pull_touch != -1 and _pull.get("id", -1) == su.id
 	return {"id": su.id, "tied": su.locked, "holding": holding,
+		"tightening": holding and _pull.get("drawn", 0.0) > 0.0,
 		"n": _pull.get("n", 0.0) if holding else 0.0,
 		"max_n": _max_pull(su), "strength": su.strength_n, "tension": su.tension_n,
 		"gap": su.lip_gap_mm, "loop_kpa": su.loop_stress_kpa, "met": _edges_met.get(su.id, -1.0)}

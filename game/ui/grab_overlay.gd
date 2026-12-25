@@ -33,7 +33,8 @@ var cut_path := PackedVector2Array()
 var suture_line := PackedVector2Array()
 var suture_line_ok := true   # both ends on skin
 var selected_suture := -1
-## The selected stitch, from main.gd (_stitch_ui): id, tied, holding, n
+## The selected stitch, from main.gd (_stitch_ui): id, tied, holding,
+## tightening (held, and thread is being drawn through), n
 ## (hand's pull), max_n, strength, tension, gap, loop_kpa, met. Empty when
 ## there is none.
 var stitch := {}
@@ -351,14 +352,17 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var fr := _knot_frame(loop_pts, at, tw)
 	var knot_w := minf(tw, fr[0].length() / 4.0)
 	var side := fr[1] * knot_w
-	var ropes := _knot_ropes(loop_pts[at], fr[0], side, th.locked)
+	# While the thread is pulled only the first throw is there to slide, also
+	# on a stitch tied before; let go, and the knot is tied.
+	var square: bool = th.locked and not (stitch.get("id", -1) == su.id and stitch.get("tightening", false))
+	var ropes := _knot_ropes(loop_pts[at], fr[0], side, square)
 	# [points, shadow, width]: the strands from the holes, the tails, the knot.
 	var polys := []
 	var strands := _join_knot(loop_pts, at, -fr[0], fr[0])
 	var strands_sh := _join_knot(loop_sh, at, -fr[0], fr[0])
 	var tails: PackedVector2Array = xf * (th.tails_2d as PackedVector2Array)
 	var mid := _nearest_point(tails, knot)
-	var top := side * (2.0 * (KNOT_LEG if th.locked else KNOT_TWIST))
+	var top := side * (2.0 * (KNOT_LEG if square else KNOT_TWIST))
 	var ears := _join_knot(tails, mid, top - fr[0], top + fr[0])
 	var ears_sh := _join_knot(xs * (th.tails_shadow_2d as PackedVector2Array), mid, top - fr[0], top + fr[0])
 	for n in 2:
@@ -388,7 +392,7 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	# the first everywhere but in the middle, where the first is on top.
 	var middle := ropes[0].slice(int(ropes[0].size() * 0.36), int(ropes[0].size() * 0.64) + 1)
 	var over := [ropes[1], middle]
-	if th.locked:  # the bight crosses the middle twice, going and coming back
+	if square:  # the bight crosses the middle twice, going and coming back
 		var n: int = ropes[0].size()
 		over = [ropes[1], ropes[0].slice(KNOT_MID - 3, KNOT_MID + 4),
 			ropes[0].slice(n - KNOT_MID - 4, n - KNOT_MID + 3)]
@@ -455,7 +459,7 @@ func _knot_frame(loop: PackedVector2Array, at: int, tw: float) -> Array[Vector2]
 ## the stitch (on opposite sides it would be a thief knot; an ear and its
 ## strand on different sides of the other bight, a granny).
 ##
-## Loose: the first throw, the two ropes twisted round each other, so each
+## Loose, or being tightened: the first throw, the two ropes twisted round each other, so each
 ## goes on to the far side: three crossings, the middle one the other way up.
 func _knot_ropes(k: Vector2, half: Vector2, side: Vector2, tied: bool) -> Array[PackedVector2Array]:
 	var pts := PackedVector2Array()  # x along (-1..1), y across (thread widths, 0 = the strands' line)

@@ -302,7 +302,8 @@ The step tracker in the results card shows where the selected stitch is.
   thread back and the wound opens again.
 - **Let go.** The knot is tied off at the tension reached (the two locking
   throws, square) and the tails are trimmed to short ears. The knot is drawn as a
-  square knot: two interlocked bights, each ear beside its own strand. The solver keeps
+  square knot: two interlocked bights, each ear beside its own strand; while
+  the thread is being pulled, only the first throw shows. The solver keeps
   the loop as short as the pull drew it (a one-way ratchet: it can shorten,
   never lengthen). Take hold of the knot again to pull it tighter: easing off
   then only goes back down to the tension already tied. Z takes a pull back
