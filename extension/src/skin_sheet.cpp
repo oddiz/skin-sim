@@ -490,7 +490,6 @@ void SkinSheet::update_threads(double p_dt) {
             in.hole_a = su.a;
             in.hole_b = su.b;
             in.slack = su.slack;
-            in.slid = su.slid;
             in.locked = su.locked;
             auto hold = thread_holds_.find(su.id);
             in.held = hold != thread_holds_.end();
