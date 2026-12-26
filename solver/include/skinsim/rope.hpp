@@ -102,8 +102,7 @@ private:
 // needle holes (pinned there, following the skin). Their lengths come from the
 // mechanics: the distance between the holes plus the loop's slack, split so the
 // knot sits off the incision line, towards the entry. As the thread is pulled
-// through the knot, the loop shortens and the long tail grows by the same
-// amount of thread. Until the knot is tied, the long tail's end lies at the exit
+// through the knot, the loop shortens and the long tail follows the hand. Until the knot is tied, the long tail's end lies at the exit
 // hole: where the hand let go of the needle, so it can take hold of the thread
 // again without moving. Once the knot is locked the tails are trimmed short
 // (ears), both on the same side of the stitch, as a square knot leaves them.
@@ -112,7 +111,6 @@ public:
     struct Input {
         Eigen::Vector2d hole_a, hole_b;  // needle entry / exit, current, mm
         double slack = 0.0;              // the loop's slack, mm (SutureInfo::slack)
-        double slid = 0.0;               // thread drawn through the knot so far, mm
         bool locked = false;             // knot tied off: tails trimmed
         bool held = false;               // the finger holds the long tail's end...
         Eigen::Vector3d hold;            // ...here (x, y on the sheet, z = height)
@@ -122,10 +120,9 @@ public:
     // mechanical slack of a loose throw is ~1-3 mm, which hardly shows.
     static constexpr double kSlackShown = 2.0;
     static constexpr double kKnotAt = 0.35;      // knot position along the loop, from the entry
-    static constexpr double kShortTail = 4.0;    // mm
-    static constexpr double kLongTail = 7.0;     // mm, before any thread is drawn through
-    static constexpr double kMaxLongTail = 30.0; // mm
-    static constexpr double kEar = 1.6;          // trimmed tails, mm
+    static constexpr double kShortTail = 1.8;    // mm, until the knot is tied
+    static constexpr double kLongTail = 1.1;     // times the way from the knot to the exit hole, until tied
+    static constexpr double kEar = 0.6;          // trimmed tails, mm
 
     SutureThread(const Input& in, const RopeParams& params = RopeParams{});
 

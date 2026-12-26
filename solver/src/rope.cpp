@@ -215,7 +215,7 @@ SutureThread::SutureThread(const Input& in, const RopeParams& params) : rope_(pa
     long_ = make_strand(k, on_skin(in.hole_b), kLongSegments);
     // Both tails lie on the same side of the stitch, the long one in a bow.
     for (int i = 1; i < kLongSegments; ++i) {
-        const double bow = 0.35 * kLongTail * std::sin(3.14159265358979 * i / kLongSegments);
+        const double bow = 0.2 * span * std::sin(3.14159265358979 * i / kLongSegments);
         const Vec3 p = rope_.position(long_[i]);
         rope_.set_position(long_[i], Vec3(p.x() + bow * across.x(), p.y() + bow * across.y(), p.z()));
     }
@@ -255,9 +255,8 @@ void SutureThread::update(const Input& in, double dt) {
         }
     }
     was_locked_ = locked;
-    // Loose, the long tail reaches from the knot to the exit hole however wide the bite.
-    const double loose_tail =
-        std::max(std::min(kMaxLongTail, kLongTail + 2.0 * std::max(0.0, in.slid)), (1.0 - kKnotAt) * loop);
+    // Loose, the long tail just reaches from the knot to the exit hole.
+    const double loose_tail = std::max(kEar, kLongTail * (on_skin(in.hole_b) - knot()).norm());
     const double lengths[4] = {
         kKnotAt * loop,
         (1.0 - kKnotAt) * loop,

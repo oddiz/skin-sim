@@ -350,7 +350,7 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var knot := camera.unproject_position(th.knot)
 	var at := _nearest_point(loop_pts, knot)
 	var fr := _knot_frame(loop_pts, at, tw)
-	var knot_w := minf(tw, fr[0].length() / 4.0)
+	var knot_w := minf(tw, fr[0].length() / 3.5)
 	var side := fr[1] * knot_w
 	# While the thread is pulled only the first throw is there to slide, also
 	# on a stitch tied before; let go, and the knot is tied.
@@ -363,8 +363,8 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var tails: PackedVector2Array = xf * (th.tails_2d as PackedVector2Array)
 	var mid := _nearest_point(tails, knot)
 	var top := side * (2.0 * (KNOT_LEG if square else KNOT_TWIST))
-	var ears := _join_knot(tails, mid, top - fr[0], top + fr[0])
-	var ears_sh := _join_knot(xs * (th.tails_shadow_2d as PackedVector2Array), mid, top - fr[0], top + fr[0])
+	var ears := _join_knot(tails, mid, top - fr[0], top + fr[0], square)
+	var ears_sh := _join_knot(xs * (th.tails_shadow_2d as PackedVector2Array), mid, top - fr[0], top + fr[0], square)
 	for n in 2:
 		polys.append([strands[n], strands_sh[n], tw])
 		polys.append([ears[n], ears_sh[n], tw])
@@ -394,12 +394,12 @@ func _draw_thread(th: Dictionary, su: Dictionary, xf: Transform2D) -> void:
 	var over := [ropes[1], middle]
 	if square:  # the bight crosses the middle twice, going and coming back
 		var n: int = ropes[0].size()
-		over = [ropes[1], ropes[0].slice(KNOT_MID - 3, KNOT_MID + 4),
-			ropes[0].slice(n - KNOT_MID - 4, n - KNOT_MID + 3)]
+		over = [ropes[1], ropes[0].slice(KNOT_MID - 2, KNOT_MID + 3),
+			ropes[0].slice(n - KNOT_MID - 3, n - KNOT_MID + 2)]
 	# An edge between the strands, or a black thread's crossings would not show.
 	var edge := Color(0.78, 0.74, 0.72) if real != null else Color(0.08, 0.04, 0.04)
 	for pts in over:
-		draw_polyline(pts, edge, knot_w + maxf(1.0, 0.7 * knot_w), true)
+		draw_polyline(pts, edge, knot_w + maxf(0.8, 0.4 * knot_w), true)
 		draw_polyline(pts, col, knot_w, true)
 	if not th.locked:
 		# Not tied off yet: an amber ring until it is.
@@ -422,12 +422,12 @@ func _draw_strand(pts: PackedVector2Array, col: Color, width: float, real: bool,
 ## The knot's shape, in thread widths: its greatest half length; half the
 ## distance between a bight's two legs, and between them where it wraps the
 ## other bight; and half the height of the loose throw's twist.
-const KNOT_HALF := 9.0
-const KNOT_LEG := 1.1
-const KNOT_WRAP := 2.7
-const KNOT_TWIST := 1.6
+const KNOT_HALF := 4.5
+const KNOT_LEG := 0.6
+const KNOT_WRAP := 1.65
+const KNOT_TWIST := 0.8
 ## The point of a tied rope (see _knot_ropes) at the middle of the knot.
-const KNOT_MID := 8
+const KNOT_MID := 9
 
 
 func _nearest_point(pts: PackedVector2Array, p: Vector2) -> int:
@@ -465,11 +465,11 @@ func _knot_ropes(k: Vector2, half: Vector2, side: Vector2, tied: bool) -> Array[
 	var pts := PackedVector2Array()  # x along (-1..1), y across (thread widths, 0 = the strands' line)
 	if tied:
 		for i in 13:  # the strand's leg, widening round the other bight
-			var x := lerpf(-1.0, 0.4, i / 12.0)
-			pts.append(Vector2(x, -lerpf(KNOT_LEG, KNOT_WRAP, smoothstep(-0.5, 0.4, x))))
+			var x := lerpf(-1.0, 0.3, i / 12.0)
+			pts.append(Vector2(x, -lerpf(KNOT_LEG, KNOT_WRAP, smoothstep(-0.3, 0.3, x))))
 		for i in range(1, 12):  # the bend
 			var ang := PI * (i / 12.0 - 0.5)
-			pts.append(Vector2(0.4 + 0.35 * cos(ang), KNOT_WRAP * sin(ang)))
+			pts.append(Vector2(0.3 + 0.3 * cos(ang), KNOT_WRAP * sin(ang)))
 		for i in range(12, -1, -1):  # back out as the ear
 			pts.append(Vector2(pts[i].x, -pts[i].y))
 	else:
@@ -482,10 +482,14 @@ func _knot_ropes(k: Vector2, half: Vector2, side: Vector2, tied: bool) -> Array[
 
 ## A thread through the knot (its point `at`) opened up to make room for it:
 ## the parts before and after, ending `before` and `after` from where the
-## knot was. The shift fades towards their far ends, which stay put.
-func _join_knot(line: PackedVector2Array, at: int, before: Vector2, after: Vector2) -> Array[PackedVector2Array]:
+## knot was. The shift fades towards their far ends, which stay put; `whole`:
+## it does not (trimmed ears stick out of the knot, whatever the zoom).
+func _join_knot(line: PackedVector2Array, at: int, before: Vector2, after: Vector2,
+		whole := false) -> Array[PackedVector2Array]:
 	var first := line.slice(0, at + 1)
 	var second := line.slice(at)
+	if whole:
+		return [Transform2D(0.0, before) * first, Transform2D(0.0, after) * second]
 	for i in first.size():
 		first[i] += before * (float(i) / maxi(first.size() - 1, 1))
 	for i in second.size():

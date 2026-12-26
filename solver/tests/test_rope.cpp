@@ -85,18 +85,15 @@ TEST_CASE("suture thread: a taut loop runs straight through the knot between the
     CHECK(V(loop.back().x(), loop.back().y()).isApprox(in.hole_b));
 }
 
-TEST_CASE("suture thread: thread drawn through the knot lengthens the long tail; locking trims the tails") {
+TEST_CASE("suture thread: the long tail follows the finger, else reaches the exit; locking trims the tails") {
     SutureThread::Input in;
     in.hole_a = V(-3, 0);
     in.hole_b = V(3, 0);
     in.slack = 2.0;
     SutureThread t(in);
-    const double tail0 = t.long_tail_length();
-    CHECK(tail0 == doctest::Approx(SutureThread::kLongTail));
 
     // The finger lifts the tail's end and pulls: the end follows the finger.
     in.slack = 0.0;
-    in.slid = 3.0;
     in.held = true;
     in.hold = V3(20, -15, 6);
     for (int f = 0; f < 120; ++f) t.update(in, 1.0 / 60.0);
@@ -104,11 +101,10 @@ TEST_CASE("suture thread: thread drawn through the knot lengthens the long tail;
     // Held, the tail runs straight from the knot to the finger.
     CHECK(t.long_tail_length() == doctest::Approx((in.hold - t.knot()).norm()).epsilon(0.01));
 
-    // Let go: its end lies at the exit hole, where the next press finds it, as long as the thread drawn through
-    // made it (twice the loop's shortening: the loop crosses the wound twice).
+    // Let go: its end lies at the exit hole, where the next press finds it, with little thread to spare.
     in.held = false;
     for (int f = 0; f < 300; ++f) t.update(in, 1.0 / 60.0);
-    CHECK(t.long_tail_length() == doctest::Approx(tail0 + 6.0));
+    CHECK(t.long_tail_length() == doctest::Approx(SutureThread::kLongTail * (t.tail_end() - t.knot()).norm()).epsilon(0.05));
     CHECK(V(t.tail_end().x(), t.tail_end().y()).isApprox(in.hole_b));
     CHECK(t.tail_end().z() < 0.5);
 
@@ -117,10 +113,10 @@ TEST_CASE("suture thread: thread drawn through the knot lengthens the long tail;
     CHECK(t.long_tail_length() == doctest::Approx(SutureThread::kEar));
     for (const V3& p : t.tails()) CHECK((p - t.knot()).norm() < SutureThread::kEar + 0.5);
     // A square knot's ears: beside their own strands, both on one side of the stitch (along x).
-    CHECK(t.tails().front().y() > t.knot().y() + 0.5);
-    CHECK(t.tails().back().y() > t.knot().y() + 0.5);
-    CHECK(t.tails().front().x() < t.knot().x() - 0.5);
-    CHECK(t.tails().back().x() > t.knot().x() + 0.5);
+    CHECK(t.tails().front().y() > t.knot().y() + 0.2);
+    CHECK(t.tails().back().y() > t.knot().y() + 0.2);
+    CHECK(t.tails().front().x() < t.knot().x() - 0.25);
+    CHECK(t.tails().back().x() > t.knot().x() + 0.25);
 
     // A locked knot taken hold of again (to pull it tighter): the ear is
     // drawn out to the finger, and trimmed back when let go.
